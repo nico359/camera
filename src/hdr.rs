@@ -25,7 +25,7 @@ pub fn ev_brackets(step: i32) -> [i32; HDR_FRAMES] {
     [-step, 0, step]
 }
 
-/// Internal fusion resolution.  The long edge is kept around 1280 px
+/// Internal fusion resolution.  The long edge is kept around 1700 px
 /// regardless of the selected 12 MP or 20 MP output, which keeps the OpenCV
 /// working set below the full-resolution merge.
 #[cfg(feature = "camera2")]
