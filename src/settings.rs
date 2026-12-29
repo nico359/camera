@@ -92,6 +92,14 @@ impl AppSettings {
         self.settings.boolean("hdr-save-ev0")
     }
 
+    pub fn hdr_bracket_ev(&self) -> i32 {
+        self.settings.int("hdr-bracket-ev").clamp(1, 3)
+    }
+
+    pub fn set_hdr_bracket_ev(&self, steps: i32) {
+        let _ = self.settings.set_int("hdr-bracket-ev", steps.clamp(1, 3));
+    }
+
     pub fn geotag_photos(&self) -> bool {
         self.settings.boolean("geotag-photos")
     }

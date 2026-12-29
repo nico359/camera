@@ -175,6 +175,21 @@ pub fn present(window: &CameraWindow) {
     });
     photo_group.add(&quality);
 
+    let hdr_bracket = adw::ComboRow::new();
+    hdr_bracket.set_title(&gettext("HDR Exposure Bracket"));
+    hdr_bracket.set_subtitle(&gettext("Exposure range above and below the normal shot"));
+    let hdr_bracket_model = StringList::new(&[]);
+    for label in [gettext("±1 EV"), gettext("±2 EV"), gettext("±3 EV")] {
+        hdr_bracket_model.append(&label);
+    }
+    hdr_bracket.set_model(Some(&hdr_bracket_model));
+    hdr_bracket.set_selected((settings.hdr_bracket_ev() - 1).clamp(0, 2) as u32);
+    let settings_cb = settings.clone();
+    hdr_bracket.connect_selected_notify(move |row| {
+        settings_cb.set_hdr_bracket_ev(row.selected() as i32 + 1);
+    });
+    photo_group.add(&hdr_bracket);
+
     let hdr_save_ev0 = adw::SwitchRow::new();
     hdr_save_ev0.set_title(&gettext("Keep HDR EV0 Frame"));
     hdr_save_ev0.set_subtitle(&gettext("Also save the unmerged neutral exposure"));

@@ -15,9 +15,15 @@ use std::ffi::{c_char, c_int, CString};
 #[cfg(feature = "camera2")]
 use std::os::unix::ffi::OsStrExt;
 
-/// EV steps submitted to the engine.  The neutral frame (index 1) supplies the
-/// EXIF metadata for the fused result and acts as the brightness reference.
-pub const EV_BRACKETS: [i32; 3] = [-2, 0, 2];
+/// Number of frames in an HDR burst. The neutral frame is at index 1 and
+/// supplies the EXIF metadata and brightness reference for the fused result.
+pub const HDR_FRAMES: usize = 3;
+
+/// EV steps submitted to the engine for a bracket of `step` EV on each side.
+pub fn ev_brackets(step: i32) -> [i32; HDR_FRAMES] {
+    let step = step.clamp(1, 3);
+    [-step, 0, step]
+}
 
 /// Internal fusion resolution.  The long edge is kept around 1280 px
 /// regardless of the selected 12 MP or 20 MP output, which keeps the OpenCV
@@ -36,10 +42,9 @@ extern "C" {
 }
 
 pub fn process_brackets(paths: &[PathBuf], output: &Path) -> Result<(), String> {
-    if paths.len() != EV_BRACKETS.len() {
+    if paths.len() != HDR_FRAMES {
         return Err(format!(
-            "expected {} HDR frames, got {}",
-            EV_BRACKETS.len(),
+            "expected {HDR_FRAMES} HDR frames, got {}",
             paths.len()
         ));
     }

@@ -36,7 +36,7 @@ impl CameraWindow {
                 if !ok {
                     burst.failed = true;
                 }
-                if burst.callbacks >= crate::hdr::EV_BRACKETS.len() as u8 {
+                if burst.callbacks >= crate::hdr::HDR_FRAMES as u8 {
                     finished = slot.take();
                 }
                 true
@@ -70,8 +70,9 @@ impl CameraWindow {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or("hdr");
+        let brackets = crate::hdr::ev_brackets(imp.settings.hdr_bracket_ev());
         let temp_dir = std::env::temp_dir();
-        let temp_paths: Vec<PathBuf> = (0..crate::hdr::EV_BRACKETS.len())
+        let temp_paths: Vec<PathBuf> = (0..brackets.len())
             .map(|index| temp_dir.join(format!("camera_hdr_{stem}_{index}.jpg")))
             .collect();
 
@@ -117,7 +118,7 @@ impl CameraWindow {
         if let Err(error) = imp
             .camera_view
             .get()
-            .capture_burst(&temp_paths, &crate::hdr::EV_BRACKETS)
+            .capture_burst(&temp_paths, &brackets)
         {
             *imp.hdr_burst.borrow_mut() = None;
             imp.hdr_busy.set(false);
