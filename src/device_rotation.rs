@@ -9,16 +9,14 @@
 use gtk::gio;
 use gtk::gio::prelude::*;
 use gtk::glib;
-use gtk::glib::variant::ToVariant;
 
 pub struct DeviceRotation {
     proxy: Option<gio::DBusProxy>,
-    connection: Option<gio::DBusConnection>,
 }
 
 impl DeviceRotation {
     pub fn new() -> Self {
-        let proxy = gio::DBusProxy::for_bus_sync(
+        let proxy = match gio::DBusProxy::for_bus_sync(
             gio::BusType::System,
             gio::DBusProxyFlags::NONE,
             None,
@@ -26,60 +24,44 @@ impl DeviceRotation {
             "/net/hadess/SensorProxy",
             "net.hadess.SensorProxy",
             None::<&gio::Cancellable>,
-        )
-        .ok();
+        ) {
+            Ok(proxy) => Some(proxy),
+            Err(error) => {
+                eprintln!("camera: iio-sensor-proxy unavailable: {error}");
+                None
+            }
+        };
 
         if let Some(proxy) = &proxy {
-            let _ = proxy.call_sync(
+            // Claim asynchronously; this runs on every start but must never
+            // block the GTK main loop while waiting for the sensor service.
+            proxy.call(
                 "ClaimAccelerometer",
                 None::<&glib::Variant>,
                 gio::DBusCallFlags::NONE,
-                -1,
+                1000,
                 None::<&gio::Cancellable>,
+                move |result| {
+                    if let Err(error) = result {
+                        eprintln!("camera: could not claim accelerometer: {error}");
+                    }
+                },
             );
         }
 
-        let connection = gio::bus_get_sync(gio::BusType::System, None::<&gio::Cancellable>).ok();
-
-        Self { proxy, connection }
+        Self { proxy }
     }
 
-    /// Current device tilt.  FuriCam queries the properties interface fresh
-    /// before every capture because the proxy's cached property can lag behind
-    /// the sensor; do the same here so a rotated phone never gets a stale JPEG
-    /// orientation.
+    /// Current device tilt from the proxy's property cache. GDBusProxy keeps
+    /// the cache up to date from PropertiesChanged, so this is non-blocking
+    /// and safe to poll from the UI thread.
     pub fn degrees(&self) -> i32 {
-        if let Some(connection) = &self.connection {
-            if let Some(orientation) = fresh_orientation(connection) {
-                return parse_orientation(&orientation);
-            }
-        }
-
         self.proxy
             .as_ref()
             .and_then(|proxy| proxy.cached_property("AccelerometerOrientation"))
             .and_then(|value| value.str().map(parse_orientation))
             .unwrap_or(0)
     }
-}
-
-fn fresh_orientation(connection: &gio::DBusConnection) -> Option<String> {
-    let parameters = ("net.hadess.SensorProxy", "AccelerometerOrientation").to_variant();
-    let reply = connection
-        .call_sync(
-            Some("net.hadess.SensorProxy"),
-            "/net/hadess/SensorProxy",
-            "org.freedesktop.DBus.Properties",
-            "Get",
-            Some(&parameters),
-            None,
-            gio::DBusCallFlags::NONE,
-            -1,
-            None::<&gio::Cancellable>,
-        )
-        .ok()?;
-    let value = reply.get::<(glib::Variant,)>()?.0;
-    value.str().map(|orientation| orientation.to_string())
 }
 
 fn parse_orientation(orientation: &str) -> i32 {

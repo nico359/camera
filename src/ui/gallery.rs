@@ -131,14 +131,17 @@ impl TextureCache {
         }
     }
 
-    fn get(&self, path: &Path) -> Option<gdk::Texture> {
-        self.textures.get(path).cloned()
+    fn get(&mut self, path: &Path) -> Option<gdk::Texture> {
+        let texture = self.textures.get(path).cloned()?;
+        self.order.retain(|entry| entry != path);
+        self.order.push_back(path.to_path_buf());
+        Some(texture)
     }
 
     fn insert(&mut self, path: PathBuf, texture: gdk::Texture) {
-        if self.textures.insert(path.clone(), texture).is_none() {
-            self.order.push_back(path);
-        }
+        self.textures.insert(path.clone(), texture);
+        self.order.retain(|entry| entry != &path);
+        self.order.push_back(path);
         while self.order.len() > self.capacity {
             if let Some(old) = self.order.pop_front() {
                 self.textures.remove(&old);
@@ -155,6 +158,17 @@ impl TextureCache {
 thread_local! {
     static PHOTO_CACHE: RefCell<TextureCache> = RefCell::new(TextureCache::new(4));
     static POSTER_CACHE: RefCell<TextureCache> = RefCell::new(TextureCache::new(12));
+    static DECODE_CALLBACKS: RefCell<HashMap<u64, Box<dyn FnOnce(Option<DecodedPhoto>)>>> =
+        RefCell::new(HashMap::new());
+    static NEXT_DECODE_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+fn finish_photo_decode(id: u64, decoded: Option<DecodedPhoto>) {
+    DECODE_CALLBACKS.with(|callbacks| {
+        if let Some(callback) = callbacks.borrow_mut().remove(&id) {
+            callback(decoded);
+        }
+    });
 }
 
 /// Return a square, cropped 48 px thumbnail from the persistent video poster.
@@ -285,7 +299,7 @@ impl PhotoPage {
             return;
         }
 
-        if let Some(texture) = PHOTO_CACHE.with(|cache| cache.borrow().get(&self.path)) {
+        if let Some(texture) = PHOTO_CACHE.with(|cache| cache.borrow_mut().get(&self.path)) {
             self.picture.set_texture(Some(&texture));
             self.loaded.set(true);
             return;
@@ -298,38 +312,33 @@ impl PhotoPage {
         self.spinner.set_visible(true);
         self.spinner.start();
 
-        let path = self.path.clone();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(decode_photo(path));
+        let weak = Rc::downgrade(self);
+        let id = NEXT_DECODE_ID.with(|next| {
+            let id = next.get();
+            next.set(id.wrapping_add(1).max(1));
+            id
+        });
+        DECODE_CALLBACKS.with(|callbacks| {
+            callbacks.borrow_mut().insert(
+                id,
+                Box::new(move |decoded| {
+                    let Some(page) = weak.upgrade() else {
+                        return;
+                    };
+                    page.loading.set(false);
+                    page.spinner.stop();
+                    page.spinner.set_visible(false);
+                    if let Some(decoded) = decoded {
+                        page.apply_decoded(decoded);
+                    }
+                }),
+            );
         });
 
-        let weak = Rc::downgrade(self);
-        gtk::glib::timeout_add_local(Duration::from_millis(10), move || {
-            let decoded = match receiver.try_recv() {
-                Ok(decoded) => decoded,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    return gtk::glib::ControlFlow::Continue;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    if let Some(page) = weak.upgrade() {
-                        page.loading.set(false);
-                        page.spinner.stop();
-                        page.spinner.set_visible(false);
-                    }
-                    return gtk::glib::ControlFlow::Break;
-                }
-            };
-
-            if let Some(page) = weak.upgrade() {
-                page.loading.set(false);
-                page.spinner.stop();
-                page.spinner.set_visible(false);
-                if let Some(decoded) = decoded {
-                    page.apply_decoded(decoded);
-                }
-            }
-            gtk::glib::ControlFlow::Break
+        let path = self.path.clone();
+        std::thread::spawn(move || {
+            let decoded = decode_photo(path);
+            gtk::glib::idle_add_once(move || finish_photo_decode(id, decoded));
         });
     }
 
@@ -469,7 +478,7 @@ impl VideoPage {
         root.add_overlay(&controls);
 
         let poster = POSTER_CACHE
-            .with(|cache| cache.borrow().get(path))
+            .with(|cache| cache.borrow_mut().get(path))
             .or_else(|| {
                 let cache_path = poster_cache_path(path)?;
                 gdk::Texture::from_filename(&cache_path).ok()

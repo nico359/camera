@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::location::{Accuracy, CreateSessionOptions, LocationProxy};
 use futures_util::StreamExt;
@@ -64,20 +64,35 @@ async fn watch(sender: Sender<LocationFix>, stop: Arc<AtomicBool>) -> ashpd::Res
     let mut stream = proxy.receive_location_updated().await?;
     proxy.start(&session, None, Default::default()).await?;
 
-    while let Some(location) = stream.next().await {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
+    let mut stop_tick = tokio::time::interval(Duration::from_millis(250));
+    stop_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        let fix = LocationFix {
-            latitude: location.latitude(),
-            longitude: location.longitude(),
-            altitude: location.altitude(),
-            accuracy: location.accuracy().max(0.0),
-            received: Instant::now(),
-        };
-        if sender.send(fix).is_err() {
-            break;
+    loop {
+        tokio::select! {
+            _ = stop_tick.tick() => {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            location = stream.next() => {
+                let Some(location) = location else {
+                    break;
+                };
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let fix = LocationFix {
+                    latitude: location.latitude(),
+                    longitude: location.longitude(),
+                    altitude: location.altitude(),
+                    accuracy: location.accuracy().max(0.0),
+                    received: Instant::now(),
+                };
+                if sender.send(fix).is_err() {
+                    break;
+                }
+            }
         }
     }
 

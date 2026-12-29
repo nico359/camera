@@ -299,6 +299,7 @@ mod imp {
         pub(super) focus_assist_tick: RefCell<Option<glib::SourceId>>,
         pub(super) settings: AppSettings,
         pub(super) level_sensor: RefCell<Option<Rc<LevelSensor>>>,
+        pub(super) location_tick: RefCell<Option<glib::SourceId>>,
         pub(super) location_stop: RefCell<Option<Arc<AtomicBool>>>,
         pub(super) location_rx:
             RefCell<Option<std::sync::mpsc::Receiver<crate::location::LocationFix>>>,
@@ -517,27 +518,8 @@ mod imp {
         }
 
         fn setup_location(&self) {
-            // Poll fixes from the portal thread on the main loop. Keeping the
-            // latest fix in memory (never on disk) lets a capture use a fresh
-            // position without ever reusing a stale one.
-            let weak = self.obj().downgrade();
-            glib::timeout_add_local(Duration::from_millis(500), move || {
-                if let Some(window) = weak.upgrade() {
-                    let imp = window.imp();
-                    if let Some(rx) = imp.location_rx.borrow().as_ref() {
-                        let mut latest = None;
-                        while let Ok(fix) = rx.try_recv() {
-                            latest = Some(fix);
-                        }
-                        if let Some(fix) = latest {
-                            *imp.location_fix.borrow_mut() = Some(fix);
-                        }
-                    }
-                    window.update_gps_indicator();
-                }
-                glib::ControlFlow::Continue
-            });
-
+            // Location updates are polled only while geotagging is enabled;
+            // start_location/stop_location install and remove the timer.
             let weak = self.obj().downgrade();
             self.settings
                 .gio()
@@ -1890,11 +1872,45 @@ impl CameraWindow {
         *imp.location_rx.borrow_mut() = Some(receiver);
         *imp.location_stop.borrow_mut() = Some(stop);
         *imp.location_fix.borrow_mut() = None;
+        self.start_location_poll();
         self.update_gps_indicator();
+    }
+
+    fn start_location_poll(&self) {
+        let imp = self.imp();
+        if imp.location_tick.borrow().is_some() {
+            return;
+        }
+
+        // Poll fixes from the portal thread on the main loop. Keeping the
+        // latest fix in memory (never on disk) lets a capture use a fresh
+        // position without ever reusing a stale one.
+        let weak = self.downgrade();
+        let id = glib::timeout_add_local(Duration::from_millis(500), move || {
+            let Some(window) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let imp = window.imp();
+            if let Some(rx) = imp.location_rx.borrow().as_ref() {
+                let mut latest = None;
+                while let Ok(fix) = rx.try_recv() {
+                    latest = Some(fix);
+                }
+                if let Some(fix) = latest {
+                    *imp.location_fix.borrow_mut() = Some(fix);
+                }
+            }
+            window.update_gps_indicator();
+            glib::ControlFlow::Continue
+        });
+        *imp.location_tick.borrow_mut() = Some(id);
     }
 
     pub(crate) fn stop_location(&self) {
         let imp = self.imp();
+        if let Some(id) = imp.location_tick.borrow_mut().take() {
+            id.remove();
+        }
         if let Some(stop) = imp.location_stop.borrow_mut().take() {
             stop.store(true, Ordering::Relaxed);
         }
