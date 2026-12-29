@@ -14,6 +14,7 @@
     <p>Version 0.5.0 adds gallery swipe gestures, a file-info sheet and deletion with confirmation.</p>
     <p>Version 0.5.1 fixes startup on devices without the Camera2/Halium backend and keeps the gallery Back button available after deleting the last item.</p>
     <p>Version 0.6.0 adds opt-in HDR capture: three EV brackets are aligned and fused with OpenCV Mertens exposure fusion, with an optional unmerged EV0 frame and output at the selected photo resolution. It also fixes still orientation, removes the centered window title and gives the header toggles clear active states.</p>
+    <p>Version 0.7.0 adds live QR code scanning with link actions and Wi-Fi QR connection through NetworkManager, makes the HDR exposure bracket configurable, aligns the shutter blackout with the actual sensor exposure, fixes the SensorFW accelerometer session for the level, and improves gallery and UI responsiveness.</p>
     <p>Photos and videos are saved to the standard Pictures/Camera and Videos/Camera folders. The last-media thumbnail can instead open the latest item in the system viewer.</p>
   </description>
 
@@ -59,11 +60,11 @@
   <screenshots>
     <screenshot type="default">
       <caption>Photo mode</caption>
-      <image>https://raw.githubusercontent.com/nico359/camera/v0.6.0/data/screenshot-photo.png</image>
+      <image>https://raw.githubusercontent.com/nico359/camera/v0.7.0/data/screenshot-photo.png</image>
     </screenshot>
     <screenshot>
       <caption>Video mode</caption>
-      <image>https://raw.githubusercontent.com/nico359/camera/v0.6.0/data/screenshot-video.png</image>
+      <image>https://raw.githubusercontent.com/nico359/camera/v0.7.0/data/screenshot-video.png</image>
     </screenshot>
   </screenshots>
 
@@ -75,6 +76,20 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.0" date="2026-12-29" type="stable">
+      <description translate="no">
+        <p>QR, HDR and responsiveness release.</p>
+        <ul>
+          <li>Live QR code scanning in photo mode with a detection box, tappable result banner, Copy/Open actions and Wi-Fi QR connection through NetworkManager</li>
+          <li>Configurable HDR exposure bracket (±1/±2/±3 EV, default ±2) with EV0 brightness matching</li>
+          <li>Shutter blackout now aligns with the actual sensor exposure start, with immediate shutter-button feedback</li>
+          <li>Fixed the SensorFW accelerometer session so the rotating level works after a clean boot</li>
+          <li>Compact focus EV slider that switches sides to stay next to the reticle</li>
+          <li>Gallery pages are created lazily, deletion updates in place and back-swipe keeps working after deletes</li>
+          <li>Reduced main-thread polling, blocking sensor calls and stale media scans</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-11-17" type="stable">
       <description translate="no">
         <p>HDR and header polish release.</p>

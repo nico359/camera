@@ -4,11 +4,14 @@ A GTK4/libadwaita camera application for FuriOS and other Halium-based Linux
 phones (maybe, the only other phone I can test is the Pixel 3a running Droidian and it doesn't work there).
 
 Camera drives the [FuriCam](https://github.com/nico359/furicam) Camera2 engine
-from a native GTK4 frontend. The 0.6.0 milestone covers the camera and media
+from a native GTK4 frontend. The 0.7.0 milestone covers the camera and media
 workflow: a real Camera2 viewfinder, full-resolution stills, hardware-encoded
-video, HDR exposure fusion, manual exposure, settings, a rotating level, an
-in-app media gallery with a video player, swipe gestures and deletion, and GPS
-tagging inside a Flatpak. Feature parity with FuriCam or at least close to it is planned. Might abandon FuriCam for this at some point because furios-camera will keep developing as well but let's see.
+video, configurable HDR exposure fusion, live QR and Wi-Fi QR scanning, manual
+exposure, settings, a rotating level, an in-app media gallery with a video
+player, swipe gestures and deletion, and GPS tagging inside a Flatpak. Feature
+parity with FuriCam or at least close to it is planned. Might abandon FuriCam
+for this at some point because furios-camera will keep developing as well but
+let's see.
 
 <p>
   <img src="data/screenshot-photo.png" width="240" alt="Photo mode">
@@ -90,13 +93,14 @@ tagging inside a Flatpak. Feature parity with FuriCam or at least close to it is
 - a Settings dialog in the hamburger menu with per-camera photo resolution
   using every advertised JPEG size/aspect (typically 4:3 and 16:9, plus any
   other native sizes the camera exposes), JPEG quality tiers
-  (Original/Balanced/Medium/Small), video resolution (1080p/4K), an optional
-  video stabilization (EIS) switch, a 3×3 composition grid toggle, a rotating
+  (Original/Balanced/Medium/Small), HDR exposure bracket (±1/±2/±3 EV, default
+  ±2) and Keep HDR EV0 Frame, video resolution (1080p/4K), an optional video
+  stabilization (EIS) switch, a 3×3 composition grid toggle, a rotating
   FuriCam-style level line, and the “Ask Which App to Open Media” / “Open
-  Thumbnail Externally” preferences. The quality tiers
-  map to the camera's JPEG quality 100/70/40/20; they are deliberately names
-  rather than percentages because the HAL chooses the actual compression, and
-  the JPEG is written by the HAL directly without an on-disk re-encode
+  Thumbnail Externally” preferences. The quality tiers map to the camera's
+  JPEG quality 100/70/40/20; they are deliberately names rather than
+  percentages because the HAL chooses the actual compression, and the JPEG is
+  written by the HAL directly without an on-disk re-encode
 - video files are written to `~/Videos/Camera/VID_*.mp4`; the gallery plays
   them in-app, and external opening uses the system portal
 - device-rotation-aware still capture through iio-sensor-proxy
