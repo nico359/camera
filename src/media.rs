@@ -128,5 +128,29 @@ pub fn next_video_path() -> Result<PathBuf, String> {
 
 /// Newest photo or video in either Camera directory.
 pub fn latest_media() -> Option<PathBuf> {
-    scan_media().into_iter().next().map(|item| item.path)
+    let mut latest: Option<(SystemTime, PathBuf)> = None;
+
+    for directory in [photo_directory(), video_directory()].into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let path = entry.path();
+            if media_kind(&path).is_none() {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|metadata| metadata.modified()) else {
+                continue;
+            };
+            if latest
+                .as_ref()
+                .is_none_or(|(latest_time, _)| modified > *latest_time)
+            {
+                latest = Some((modified, path));
+            }
+        }
+    }
+
+    latest.map(|(_, path)| path)
 }
