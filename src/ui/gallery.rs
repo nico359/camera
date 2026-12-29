@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -151,21 +151,96 @@ enum PageMedia {
 }
 
 struct PageEntry {
-    widget: gtk::Widget,
-    media: PageMedia,
+    widget: gtk::Box,
+    path: Option<PathBuf>,
+    kind: Option<MediaKind>,
+    back: Option<Rc<dyn Fn()>>,
+    info: Rc<dyn Fn()>,
+    media: RefCell<PageMedia>,
 }
 
 impl PageEntry {
+    fn pending(
+        path: &Path,
+        kind: MediaKind,
+        back: Option<Rc<dyn Fn()>>,
+        info: Rc<dyn Fn()>,
+    ) -> Self {
+        Self {
+            widget: page_box(),
+            path: Some(path.to_path_buf()),
+            kind: Some(kind),
+            back,
+            info,
+            media: RefCell::new(PageMedia::Empty),
+        }
+    }
+
+    fn empty(widget: gtk::Box) -> Self {
+        Self {
+            widget,
+            path: None,
+            kind: None,
+            back: None,
+            info: Rc::new(|| {}),
+            media: RefCell::new(PageMedia::Empty),
+        }
+    }
+
+    fn photo(&self) -> Option<Rc<PhotoPage>> {
+        if !matches!(self.kind, Some(MediaKind::Photo)) {
+            return None;
+        }
+        let mut media = self.media.borrow_mut();
+        if let PageMedia::Photo(photo) = &*media {
+            return Some(Rc::clone(photo));
+        }
+        if !matches!(*media, PageMedia::Empty) {
+            return None;
+        }
+        let path = self.path.as_deref()?;
+        let photo = PhotoPage::new(path, self.back.clone(), Rc::clone(&self.info));
+        self.widget.append(&photo.root);
+        *media = PageMedia::Photo(Rc::clone(&photo));
+        Some(photo)
+    }
+
+    fn video(&self) -> Option<Rc<VideoPage>> {
+        if !matches!(self.kind, Some(MediaKind::Video)) {
+            return None;
+        }
+        let mut media = self.media.borrow_mut();
+        if let PageMedia::Video(video) = &*media {
+            return Some(Rc::clone(video));
+        }
+        if !matches!(*media, PageMedia::Empty) {
+            return None;
+        }
+        let path = self.path.as_deref()?;
+        let video = VideoPage::new(path, Rc::clone(&self.info));
+        self.widget.append(&video.root);
+        *media = PageMedia::Video(Rc::clone(&video));
+        Some(video)
+    }
+
     fn load(&self) {
-        match &self.media {
-            PageMedia::Photo(photo) => photo.load(),
-            PageMedia::Video(video) => video.load(),
-            PageMedia::Empty => {}
+        match self.kind {
+            Some(MediaKind::Photo) => {
+                if let Some(photo) = self.photo() {
+                    photo.load();
+                }
+            }
+            Some(MediaKind::Video) => {
+                if let Some(video) = self.video() {
+                    video.load();
+                }
+            }
+            None => {}
         }
     }
 
     fn unload(&self) {
-        match &self.media {
+        match &*self.media.borrow() {
             PageMedia::Photo(photo) => photo.unload(),
             PageMedia::Video(video) => video.unload(),
             PageMedia::Empty => {}
@@ -175,9 +250,35 @@ impl PageEntry {
     /// Warm a neighbouring photo while the carousel is idle. Videos are not
     /// prefetched so only one decoder ever runs.
     fn prefetch(&self) {
-        if let PageMedia::Photo(photo) = &self.media {
-            photo.load();
+        if matches!(self.kind, Some(MediaKind::Photo)) {
+            if let Some(photo) = self.photo() {
+                photo.load();
+            }
         }
+    }
+
+    fn needs_poster_warmup(&self) -> bool {
+        if !matches!(self.kind, Some(MediaKind::Video)) {
+            return false;
+        }
+        match &*self.media.borrow() {
+            PageMedia::Video(video) => video.poster.borrow().is_none(),
+            PageMedia::Empty => self.path.as_deref().is_some_and(|path| {
+                !cache::poster_cache_path(path).is_some_and(|cached| cached.exists())
+            }),
+            PageMedia::Photo(_) => false,
+        }
+    }
+
+    fn video_for_poster(&self) -> Option<Rc<VideoPage>> {
+        if !matches!(self.kind, Some(MediaKind::Video)) {
+            return None;
+        }
+        let video = self.video()?;
+        if video.poster.borrow().is_some() {
+            return None;
+        }
+        Some(video)
     }
 }
 
@@ -208,10 +309,7 @@ fn start_poster_prewarm(
     let mut indices: Vec<usize> = entries
         .iter()
         .enumerate()
-        .filter_map(|(index, entry)| match &entry.media {
-            PageMedia::Video(video) if video.poster.borrow().is_none() => Some(index),
-            _ => None,
-        })
+        .filter_map(|(index, entry)| entry.needs_poster_warmup().then_some(index))
         .collect();
     indices.sort_by_key(|index| index.abs_diff(first));
 
@@ -245,17 +343,14 @@ fn start_poster_prewarm(
             if index == current {
                 continue;
             }
-            let PageMedia::Video(video) = &entries[index].media else {
+            let Some(video) = entries[index].video_for_poster() else {
                 continue;
             };
-            if video.poster.borrow().is_some() {
-                continue;
-            }
 
             video.load();
             *warming.borrow_mut() = Some(WarmVideo {
                 index,
-                video: Rc::clone(video),
+                video: Rc::clone(&video),
                 started: Instant::now(),
             });
             return gtk::glib::ControlFlow::Continue;
@@ -387,44 +482,25 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         let page = page_box();
         page.append(&empty);
         carousel.append(&page);
-        entries.push(PageEntry {
-            widget: page.upcast(),
-            media: PageMedia::Empty,
-        });
+        entries.push(PageEntry::empty(page));
     } else {
         for (index, item) in items.iter().enumerate() {
-            match item.kind {
-                MediaKind::Photo => {
-                    let photo = PhotoPage::new(
-                        &item.path,
-                        (index == 0).then(|| {
-                            let navigation = navigation.downgrade();
-                            Rc::new(move || {
-                                if let Some(navigation) = navigation.upgrade() {
-                                    navigation.pop();
-                                }
-                            }) as Rc<dyn Fn()>
-                        }),
-                        info_callback(&info_sheet, &info_container, &item.path),
-                    );
-                    carousel.append(&photo.root);
-                    entries.push(PageEntry {
-                        widget: photo.root.clone().upcast(),
-                        media: PageMedia::Photo(photo),
-                    });
-                }
-                MediaKind::Video => {
-                    let video = VideoPage::new(
-                        &item.path,
-                        info_callback(&info_sheet, &info_container, &item.path),
-                    );
-                    carousel.append(&video.root);
-                    entries.push(PageEntry {
-                        widget: video.root.clone().upcast(),
-                        media: PageMedia::Video(video),
-                    });
-                }
-            }
+            let back = (index == 0 && item.kind == MediaKind::Photo).then(|| {
+                let navigation = navigation.downgrade();
+                Rc::new(move || {
+                    if let Some(navigation) = navigation.upgrade() {
+                        navigation.pop();
+                    }
+                }) as Rc<dyn Fn()>
+            });
+            let entry = PageEntry::pending(
+                &item.path,
+                item.kind,
+                back,
+                info_callback(&info_sheet, &info_container, &item.path),
+            );
+            carousel.append(&entry.widget);
+            entries.push(entry);
         }
     }
 
@@ -601,7 +677,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
 
         if matches!(keyval, gdk::Key::space | gdk::Key::Return) {
             if let Some(entry) = entries_cb.get(current) {
-                if let PageMedia::Video(video) = &entry.media {
+                if let Some(video) = entry.video() {
                     video.toggle();
                 }
             }
@@ -610,7 +686,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
 
         if matches!(keyval, gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add) {
             if let Some(entry) = entries_cb.get(current) {
-                if let PageMedia::Photo(photo) = &entry.media {
+                if let Some(photo) = entry.photo() {
                     photo.zoom_in();
                 }
             }
@@ -619,7 +695,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
 
         if matches!(keyval, gdk::Key::minus | gdk::Key::KP_Subtract) {
             if let Some(entry) = entries_cb.get(current) {
-                if let PageMedia::Photo(photo) = &entry.media {
+                if let Some(photo) = entry.photo() {
                     photo.zoom_out();
                 }
             }
