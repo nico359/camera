@@ -48,6 +48,10 @@ pub struct CameraInfo {
 /// main context before touching widgets.
 pub type PhotoCallback = Box<dyn Fn(&str, bool) + Send + Sync + 'static>;
 
+/// Called on a camera thread when a single still capture's sensor exposure
+/// starts.
+pub type ShutterCallback = Box<dyn Fn(i64) + Send + Sync + 'static>;
+
 /// Called on a camera thread with the luma plane of the preview analysis
 /// stream (used for live QR scanning).  The slice is only valid during the
 /// call; copy anything that must outlive it.
@@ -58,6 +62,7 @@ pub type AnalysisCallback =
 /// separate from the backend so changing the callback never requires reopening
 /// the camera.
 pub(crate) type PhotoSink = Arc<Mutex<Option<PhotoCallback>>>;
+pub(crate) type ShutterSink = Arc<Mutex<Option<ShutterCallback>>>;
 pub(crate) type AnalysisSink = Arc<Mutex<Option<AnalysisCallback>>>;
 
 #[derive(Debug)]
@@ -161,19 +166,21 @@ pub trait CameraBackend {
 
 fn create_backend(
     photo_sink: PhotoSink,
+    shutter_sink: ShutterSink,
     analysis_sink: AnalysisSink,
 ) -> Result<Box<dyn CameraBackend>, CameraError> {
     #[cfg(feature = "camera2")]
     {
         Ok(Box::new(camera2::Camera2Backend::new(
             photo_sink,
+            shutter_sink,
             analysis_sink,
         )?))
     }
 
     #[cfg(not(feature = "camera2"))]
     {
-        let _ = (photo_sink, analysis_sink);
+        let _ = (photo_sink, shutter_sink, analysis_sink);
         Err(CameraError::Unavailable)
     }
 }
@@ -212,6 +219,7 @@ pub struct CameraSession {
     current: usize,
     device_rotation: i32,
     photo_sink: PhotoSink,
+    shutter_sink: ShutterSink,
     analysis_sink: AnalysisSink,
 }
 
@@ -249,6 +257,14 @@ impl CameraSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = callback;
     }
 
+    /// Install (or clear) the shutter-start callback for single stills.
+    pub fn set_shutter_callback(&self, callback: Option<ShutterCallback>) {
+        *self
+            .shutter_sink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = callback;
+    }
+
     /// Install (or clear) the analysis-stream callback.  The callback receives
     /// luma frames on a camera thread while the photo preview is active.
     pub fn set_analysis_callback(&self, callback: Option<AnalysisCallback>) {
@@ -264,6 +280,7 @@ impl CameraSession {
 
         let mut backend = create_backend(
             Arc::clone(&self.photo_sink),
+            Arc::clone(&self.shutter_sink),
             Arc::clone(&self.analysis_sink),
         )?;
         let mut cameras = backend.open_first()?;

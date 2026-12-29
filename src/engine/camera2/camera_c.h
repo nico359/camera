@@ -162,6 +162,11 @@ void fc2_set_video_stabilization(fc2_camera* c, int on);
  * been written (or after the write failed).  `ok` is 1 on success. */
 typedef void (*fc2_photo_callback)(void* user, const char* path, int ok);
 void fc2_set_photo_callback(fc2_camera* c, fc2_photo_callback cb, void* user);
+
+/* Called on a camera thread when a single still capture's sensor exposure
+ * starts.  `timestamp_ns` is the Camera2 capture timestamp. */
+typedef void (*fc2_shutter_callback)(void* user, int64_t timestamp_ns);
+void fc2_set_shutter_callback(fc2_camera* c, fc2_shutter_callback cb, void* user);
 int  fc2_start_recording(fc2_camera* c, const char* path, int width, int height, int fps, int bitrate);
 void fc2_stop_recording(fc2_camera* c);
 

@@ -23,6 +23,8 @@ struct fc2_camera {
     // (a queued writer job may still read them while draining).
     std::atomic<fc2_photo_callback> photoCb{nullptr};
     std::atomic<void*>              photoUser{nullptr};
+    std::atomic<fc2_shutter_callback> shutterCb{nullptr};
+    std::atomic<void*>                shutterUser{nullptr};
     std::atomic<fc2_analysis_callback> analysisCb{nullptr};
     std::atomic<void*>                 analysisUser{nullptr};
 
@@ -128,6 +130,7 @@ void fc2_close(fc2_camera* c)
     // callback may already have been copied out of the session's mutex, so it
     // also checks for a null callback before dereferencing `c`.
     fc2_set_photo_callback(c, nullptr, nullptr);
+    fc2_set_shutter_callback(c, nullptr, nullptr);
     fc2_set_analysis_callback(c, nullptr, nullptr);
     c->session.close();
     delete c;
@@ -186,6 +189,26 @@ void fc2_set_frame_callback(fc2_camera* c, void (*cb)(void*), void* user)
         c->session.setFrameCallback([cb, user] { cb(user); });
     else
         c->session.setFrameCallback({});
+}
+
+void fc2_set_shutter_callback(fc2_camera* c, fc2_shutter_callback cb, void* user)
+{
+    if (!c)
+        return;
+    if (cb) {
+        c->shutterUser.store(user);
+        c->shutterCb.store(cb);
+        c->session.setShutterCallback([c](int64_t timestampNs) {
+            auto callback = c->shutterCb.load();
+            if (!callback)
+                return;
+            callback(c->shutterUser.load(), timestampNs);
+        });
+    } else {
+        c->shutterCb.store(nullptr);
+        c->shutterUser.store(nullptr);
+        c->session.setShutterCallback({});
+    }
 }
 
 void fc2_set_analysis_callback(fc2_camera* c, fc2_analysis_callback cb, void* user)

@@ -22,7 +22,9 @@ tagging inside a Flatpak. Feature parity with FuriCam or at least close to it is
 - full-resolution JPEG capture (the engine asks the sensor for its largest
   JPEG stream; on the FuriPhone this is 5152×3864)
 - asynchronous capture feedback: the UI reports when the JPEG is actually
-  written, not when the request is submitted
+  written, not when the request is submitted; tapping the shutter dips the
+  button immediately while the preview blackout is triggered by Camera2's
+  capture-started callback so it lines up with the real sensor exposure
 - a media viewer inside the main window: the last-media thumbnail
   (by default) pushes a swipeable carousel of photos and videos from the Camera
   folders. The thumbnail itself is a centre-cropped rounded square, and it

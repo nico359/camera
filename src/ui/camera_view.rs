@@ -91,6 +91,7 @@ mod imp {
         rotation_tick: RefCell<Option<glib::SourceId>>,
 
         pub(super) photo_callback: RefCell<Option<Box<dyn Fn(&str, bool)>>>,
+        pub(super) shutter_callback: RefCell<Option<Box<dyn Fn()>>>,
         render_timeout: RefCell<Option<glib::SourceId>>,
         pub(super) video_mode: Cell<bool>,
         pub(super) video_preview_16_9: Cell<bool>,
@@ -135,6 +136,7 @@ mod imp {
             let degrees = rotation_source.degrees();
             obj.set_device_rotation(degrees);
             self.install_photo_bridge();
+            self.install_shutter_bridge();
 
             let result = {
                 let mut session = self.session.borrow_mut();
@@ -278,6 +280,22 @@ mod imp {
             });
 
             self.session.borrow().set_photo_callback(Some(callback));
+        }
+
+        fn install_shutter_bridge(&self) {
+            let weak = glib::SendWeakRef::from(self.obj().downgrade());
+            let callback = Box::new(move |_timestamp: i64| {
+                let weak = weak.clone();
+                glib::idle_add_once(move || {
+                    if let Some(view) = weak.upgrade() {
+                        let callback = view.imp().shutter_callback.borrow();
+                        if let Some(callback) = callback.as_ref() {
+                            callback();
+                        }
+                    }
+                });
+            });
+            self.session.borrow().set_shutter_callback(Some(callback));
         }
 
         fn start_rotation_tick(&self) {
@@ -824,6 +842,15 @@ impl CameraView {
         F: Fn(&str, bool) + 'static,
     {
         *self.imp().photo_callback.borrow_mut() = Some(Box::new(callback));
+    }
+
+    /// Set the main-thread callback invoked when a single still's sensor
+    /// exposure actually starts.
+    pub fn set_shutter_callback<F>(&self, callback: F)
+    where
+        F: Fn() + 'static,
+    {
+        *self.imp().shutter_callback.borrow_mut() = Some(Box::new(callback));
     }
 
     pub fn capture_photo(&self, path: &Path) -> Result<(), CameraError> {

@@ -9,7 +9,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use super::{AnalysisSink, CameraBackend, CameraError, CameraInfo, Facing, PhotoSink};
+use super::{
+    AnalysisSink, CameraBackend, CameraError, CameraInfo, Facing, PhotoSink, ShutterSink,
+};
 
 #[repr(C)]
 struct fc2_camera {
@@ -80,6 +82,11 @@ extern "C" {
         callback: Option<extern "C" fn(*mut c_void)>,
         user_data: *mut c_void,
     );
+    fn fc2_set_shutter_callback(
+        camera: *mut fc2_camera,
+        callback: Option<extern "C" fn(*mut c_void, c_longlong)>,
+        user_data: *mut c_void,
+    );
     fn fc2_set_analysis_callback(
         camera: *mut fc2_camera,
         callback: Option<
@@ -147,8 +154,26 @@ struct PhotoSinkFfi {
     sink: PhotoSink,
 }
 
+struct ShutterSinkFfi {
+    sink: ShutterSink,
+}
+
 struct AnalysisSinkFfi {
     sink: AnalysisSink,
+}
+
+extern "C" fn shutter_callback_trampoline(user_data: *mut c_void, timestamp: c_longlong) {
+    if user_data.is_null() {
+        return;
+    }
+    let sink = unsafe { &*(user_data as *const ShutterSinkFfi) };
+    let callback = sink
+        .sink
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(callback) = callback.as_ref() {
+        callback(timestamp as i64);
+    }
 }
 
 extern "C" fn analysis_callback_trampoline(
@@ -211,11 +236,16 @@ pub struct Camera2Backend {
     device_rotation: i32,
     mirror: bool,
     photo_sink: Box<PhotoSinkFfi>,
+    shutter_sink: Box<ShutterSinkFfi>,
     analysis_sink: Box<AnalysisSinkFfi>,
 }
 
 impl Camera2Backend {
-    pub fn new(photo_sink: PhotoSink, analysis_sink: AnalysisSink) -> Result<Self, CameraError> {
+    pub fn new(
+        photo_sink: PhotoSink,
+        shutter_sink: ShutterSink,
+        analysis_sink: AnalysisSink,
+    ) -> Result<Self, CameraError> {
         // On a non-Halium build the engine is compiled with its host stub and
         // this returns 0.  If libhybris is simply missing at runtime the
         // subsequent open() fails with OpenFailed instead.
@@ -228,6 +258,7 @@ impl Camera2Backend {
             device_rotation: 0,
             mirror: false,
             photo_sink: Box::new(PhotoSinkFfi { sink: photo_sink }),
+            shutter_sink: Box::new(ShutterSinkFfi { sink: shutter_sink }),
             analysis_sink: Box::new(AnalysisSinkFfi {
                 sink: analysis_sink,
             }),
@@ -236,6 +267,10 @@ impl Camera2Backend {
 
     fn photo_sink_ptr(&self) -> *mut c_void {
         &*self.photo_sink as *const PhotoSinkFfi as *mut c_void
+    }
+
+    fn shutter_sink_ptr(&self) -> *mut c_void {
+        &*self.shutter_sink as *const ShutterSinkFfi as *mut c_void
     }
 
     fn analysis_sink_ptr(&self) -> *mut c_void {
@@ -251,6 +286,11 @@ impl Camera2Backend {
             fc2_set_device_rotation(raw, self.device_rotation);
             fc2_set_preview_mirror(raw, self.mirror as c_int);
             fc2_set_photo_callback(raw, Some(photo_callback_trampoline), self.photo_sink_ptr());
+            fc2_set_shutter_callback(
+                raw,
+                Some(shutter_callback_trampoline),
+                self.shutter_sink_ptr(),
+            );
             fc2_set_analysis_callback(
                 raw,
                 Some(analysis_callback_trampoline),
@@ -344,6 +384,7 @@ impl CameraBackend for Camera2Backend {
         if !self.raw.is_null() {
             unsafe {
                 fc2_set_photo_callback(self.raw, None, ptr::null_mut());
+                fc2_set_shutter_callback(self.raw, None, ptr::null_mut());
                 fc2_close(self.raw);
             }
             self.raw = ptr::null_mut();

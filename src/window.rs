@@ -183,6 +183,7 @@ mod imp {
         pub(super) recording_started: Cell<Option<Instant>>,
         pub(super) recording_tick: RefCell<Option<glib::SourceId>>,
         pub(super) shutter_flash_tick: RefCell<Option<glib::SourceId>>,
+        pub(super) shutter_press_tick: RefCell<Option<glib::SourceId>>,
         pub(super) recording_path: RefCell<Option<PathBuf>>,
         pub(super) zoom_gesture_start: Cell<Option<f32>>,
         pub(super) tap_start: Cell<Option<(f64, f64)>>,
@@ -531,6 +532,13 @@ mod imp {
 
             // The camera thread marshals this to the main context before it
             // reaches us, so it can touch widgets directly.
+            let weak = self.obj().downgrade();
+            view.set_shutter_callback(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.flash_shutter();
+                }
+            });
+
             let weak = self.obj().downgrade();
             view.set_photo_callback(move |path, ok| {
                 if let Some(window) = weak.upgrade() {
@@ -1031,6 +1039,7 @@ impl CameraWindow {
         if self.imp().hdr_busy.get() {
             return;
         }
+        self.pulse_shutter_button();
         if self.imp().hdr_enabled.get() {
             self.capture_hdr();
             return;
@@ -1044,9 +1053,8 @@ impl CameraWindow {
             }
         };
 
-        match self.imp().camera_view.capture_photo(&path) {
-            Ok(()) => self.flash_shutter(),
-            Err(error) => self.show_toast(&format!("{}: {error}", gettext("Capture failed"))),
+        if let Err(error) = self.imp().camera_view.capture_photo(&path) {
+            self.show_toast(&format!("{}: {error}", gettext("Capture failed")));
         }
     }
 
@@ -1158,8 +1166,27 @@ impl CameraWindow {
 
 
 
-    /// Brief blackout over the preview, the way most camera apps acknowledge a
-    /// shutter press. Replaces the "Saving photo" / "Photo saved" toasts.
+    /// Immediate touch feedback on the shutter button while the engine waits
+    /// for the actual sensor exposure (the preview blackout happens then).
+    fn pulse_shutter_button(&self) {
+        let imp = self.imp();
+        if let Some(id) = imp.shutter_press_tick.borrow_mut().take() {
+            id.remove();
+        }
+        let button = imp.shutter_button.get();
+        button.set_opacity(0.55);
+        let weak = self.downgrade();
+        let id = glib::timeout_add_local_once(Duration::from_millis(110), move || {
+            if let Some(window) = weak.upgrade() {
+                window.imp().shutter_button.get().set_opacity(1.0);
+                window.imp().shutter_press_tick.borrow_mut().take();
+            }
+        });
+        *imp.shutter_press_tick.borrow_mut() = Some(id);
+    }
+
+    /// Brief blackout over the preview triggered when the sensor exposure
+    /// actually starts (Camera2 onCaptureStarted), not on the button press.
     fn flash_shutter(&self) {
         let imp = self.imp();
         if let Some(id) = imp.shutter_flash_tick.borrow_mut().take() {

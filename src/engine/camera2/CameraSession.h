@@ -175,6 +175,15 @@ public:
         analysisCallback_ = std::move(cb);
     }
 
+    // Called on a camera thread when a still capture's sensor exposure starts.
+    // The timestamp is the Camera2 frame start time in nanoseconds; single
+    // stills only (HDR bursts use their own hold-still feedback).
+    void setShutterCallback(std::function<void(int64_t timestampNs)> cb)
+    {
+        std::lock_guard<std::mutex> lk(cbMutex_);
+        shutterCallback_ = std::move(cb);
+    }
+
     // Available JPEG capture sizes for the open camera (output configs).
     std::vector<StreamConfig> jpegSizes() const;
     // Request a specific JPEG capture size; (0,0) = the sensor's max.  Applied on
@@ -366,6 +375,8 @@ private:
                                 ACaptureRequest* request, const ACameraMetadata* result);
     static void onCaptureFailed(void* ctx, ACameraCaptureSession* session,
                                 ACaptureRequest* request, ACameraCaptureFailure* failure);
+    static void onStillCaptureStarted(void* ctx, ACameraCaptureSession* session,
+                                      const ACaptureRequest* request, int64_t timestamp);
 
     LogFn                        logFn_;
     std::function<void()>        frameCallback_;
@@ -447,6 +458,7 @@ private:
     // std::function concurrently with invoking it is UB.
     mutable std::mutex               cbMutex_;
     std::function<void(const std::string&, bool)> photoCallback_;
+    std::function<void(int64_t)>                 shutterCallback_;
     std::function<void(const std::string&)>      deviceDeadCallback_;
     std::atomic<bool>                            deviceDead_{false};
 

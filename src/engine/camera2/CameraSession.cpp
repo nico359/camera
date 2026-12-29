@@ -1175,6 +1175,21 @@ void CameraSession::onCaptureResult(void* ctx, ACameraCaptureSession* /*session*
     }
 }
 
+void CameraSession::onStillCaptureStarted(void* ctx, ACameraCaptureSession* /*session*/,
+                                          const ACaptureRequest* /*request*/, int64_t timestamp)
+{
+    auto* self = static_cast<CameraSession*>(ctx);
+    if (!self)
+        return;
+    std::function<void(int64_t)> cb;
+    {
+        std::lock_guard<std::mutex> lk(self->cbMutex_);
+        cb = self->shutterCallback_;
+    }
+    if (cb)
+        cb(timestamp);
+}
+
 void CameraSession::onCaptureFailed(void* ctx, ACameraCaptureSession* /*session*/,
                                     ACaptureRequest* request, ACameraCaptureFailure* failure)
 {
@@ -1278,6 +1293,7 @@ bool CameraSession::capturePhoto(const std::string& path, int deviceRotation)
     // the preview AE) and needed so DNG AsShotNeutral metadata stays fresh.
     stillCb_           = ACameraCaptureSession_captureCallbacks{};
     stillCb_.context   = this;
+    stillCb_.onCaptureStarted = &CameraSession::onStillCaptureStarted;
     stillCb_.onCaptureCompleted = &CameraSession::onCaptureResult;
     stillCb_.onCaptureFailed = &CameraSession::onCaptureFailed;
 
