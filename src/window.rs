@@ -968,13 +968,30 @@ impl CameraWindow {
         reticle.set_visible(true);
 
         // iOS-style exposure control centred next to the focus rectangle and
-        // shown for the same 2 s as the reticle.
+        // shown for the same 2 s as the reticle.  Put it on whichever side of
+        // the reticle has room: left when tapping the right half of the
+        // preview, right otherwise.
         let imp = self.imp();
         let limits = *imp.manual_limits.borrow();
         if limits.ev_max > limits.ev_min && !imp.manual_active.get() {
             let ev = imp.ev_control.get();
+            let ev_width = 64.0;
             let ev_height = 150.0;
-            let ev_left = (left + size as i32 + 8).clamp(0, (overlay.width() - 64).max(0));
+            let gap = 8.0;
+            let overlay_width = overlay.width() as f64;
+            let prefer_left = x > overlay_width / 2.0;
+            let right_side = left as f64 + size + gap;
+            let left_side = left as f64 - ev_width - gap;
+            let candidate = if prefer_left { left_side } else { right_side };
+            let fallback = if prefer_left { right_side } else { left_side };
+            let fits = |pos: f64| pos >= 0.0 && pos + ev_width <= overlay_width;
+            let ev_left = if fits(candidate) {
+                candidate
+            } else if fits(fallback) {
+                fallback
+            } else {
+                candidate.clamp(0.0, (overlay_width - ev_width).max(0.0))
+            } as i32;
             let ev_top = ((top as f64 + size / 2.0 - ev_height / 2.0)
                 .clamp(0.0, (overlay.height() as f64 - ev_height).max(0.0)))
                 as i32;
