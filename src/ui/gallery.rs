@@ -303,10 +303,11 @@ struct WarmVideo {
 /// nearest page first. Mirrors FuriCam's thumbnail queue.
 fn start_poster_prewarm(
     carousel: adw::Carousel,
-    entries: Rc<Vec<PageEntry>>,
+    entries: Rc<RefCell<Vec<PageEntry>>>,
     first: usize,
 ) -> Rc<RefCell<Option<gtk::glib::SourceId>>> {
     let mut indices: Vec<usize> = entries
+        .borrow()
         .iter()
         .enumerate()
         .filter_map(|(index, entry)| entry.needs_poster_warmup().then_some(index))
@@ -343,7 +344,11 @@ fn start_poster_prewarm(
             if index == current {
                 continue;
             }
-            let Some(video) = entries[index].video_for_poster() else {
+            let video = {
+                let entries = entries.borrow();
+                entries.get(index).and_then(PageEntry::video_for_poster)
+            };
+            let Some(video) = video else {
                 continue;
             };
 
@@ -392,7 +397,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
     let navigation = parent.navigation_view();
     disable_navigation_swipe(&navigation);
 
-    let items = Rc::new(media::scan_media());
+    let items = Rc::new(RefCell::new(media::scan_media()));
 
     let info_sheet = adw::BottomSheet::new();
     info_sheet.set_show_drag_handle(true);
@@ -446,16 +451,17 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
     external.add_css_class("flat");
     header.pack_end(&external);
 
+    let has_items = !items.borrow().is_empty();
     let delete = gtk::Button::from_icon_name("user-trash-symbolic");
     delete.set_tooltip_text(Some(&gettext("Move to Trash")));
     delete.add_css_class("flat");
-    delete.set_visible(!items.is_empty());
+    delete.set_visible(has_items);
     header.pack_end(&delete);
 
     let info = gtk::Button::from_icon_name("help-about-symbolic");
     info.set_tooltip_text(Some(&gettext("Info")));
     info.add_css_class("flat");
-    info.set_visible(!items.is_empty());
+    info.set_visible(has_items);
     header.pack_end(&info);
 
     let carousel = adw::Carousel::new();
@@ -470,7 +476,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
 
     let mut entries: Vec<PageEntry> = Vec::new();
 
-    if items.is_empty() {
+    if !has_items {
         let empty = gtk::Label::new(Some(&gettext("No photos or videos yet")));
         empty.add_css_class("title-2");
         empty.add_css_class("dim-label");
@@ -484,7 +490,8 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         carousel.append(&page);
         entries.push(PageEntry::empty(page));
     } else {
-        for (index, item) in items.iter().enumerate() {
+        let items_ref = items.borrow();
+        for (index, item) in items_ref.iter().enumerate() {
             let back = (index == 0 && item.kind == MediaKind::Photo).then(|| {
                 let navigation = navigation.downgrade();
                 Rc::new(move || {
@@ -504,18 +511,22 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         }
     }
 
-    let entries = Rc::new(entries);
+    let entries = Rc::new(RefCell::new(entries));
 
-    let first = start_index.min(entries.len().saturating_sub(1));
+    let first = start_index.min(entries.borrow().len().saturating_sub(1));
 
     let pager = gtk::Label::new(None);
     pager.add_css_class("gallery-pager");
     pager.set_halign(gtk::Align::Center);
     pager.set_margin_top(6);
     pager.set_margin_bottom(10);
-    pager.set_visible(items.len() > 1);
-    if items.len() > 1 {
-        pager.set_label(&format!("{} / {}", first + 1, items.len()));
+    pager.set_visible(items.borrow().len() > 1);
+    if items.borrow().len() > 1 {
+        pager.set_label(&format!(
+            "{} / {}",
+            first + 1,
+            items.borrow().len()
+        ));
     }
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -539,61 +550,75 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
 
     let current = Rc::new(RefCell::new(None));
 
-    if let Some(entry) = entries.get(first) {
-        entry.load();
-    }
-
-    // Warm the next few photos while the first one decodes.
-    for entry in entries.iter().skip(first + 1).take(2) {
-        entry.prefetch();
-    }
-    if let Some(item) = items.get(first) {
-        title.set_subtitle(&file_name(&item.path));
-        *current.borrow_mut() = Some(item.path.clone());
-    }
-
-    let items_cb = Rc::clone(&items);
-    let entries_cb = Rc::clone(&entries);
-    let title_cb = title.clone();
-    let current_cb = Rc::clone(&current);
-    let pager_cb = pager.clone();
-    let carousel_focus = carousel.clone();
-    let total = items.len();
-    carousel.connect_page_changed(move |_, index| {
-        let index = index as usize;
-        carousel_focus.grab_focus();
-        if total > 1 {
-            pager_cb.set_label(&format!("{} / {}", index + 1, total));
-        }
-        if let Some(item) = items_cb.get(index) {
-            title_cb.set_subtitle(&file_name(&item.path));
-            *current_cb.borrow_mut() = Some(item.path.clone());
-        }
-
-        for (page, entry) in entries_cb.iter().enumerate() {
-            if page == index {
-                entry.load();
-            } else {
-                entry.unload();
+    let update_page: Rc<dyn Fn(usize)> = {
+        let items = Rc::clone(&items);
+        let entries = Rc::clone(&entries);
+        let title = title.clone();
+        let current = Rc::clone(&current);
+        let pager = pager.clone();
+        Rc::new(move |index| {
+            let items_ref = items.borrow();
+            let total = items_ref.len();
+            if total == 0 {
+                return;
             }
-        }
+            let index = index.min(total - 1);
+            pager.set_visible(total > 1);
+            if total > 1 {
+                pager.set_label(&format!("{} / {}", index + 1, total));
+            } else {
+                pager.set_label("");
+            }
+            if let Some(item) = items_ref.get(index) {
+                title.set_subtitle(&file_name(&item.path));
+                *current.borrow_mut() = Some(item.path.clone());
+            }
 
-        prefetch_neighbors(&entries_cb, index);
+            let entries_ref = entries.borrow();
+            for (page, entry) in entries_ref.iter().enumerate() {
+                if page == index {
+                    entry.load();
+                } else {
+                    entry.unload();
+                }
+            }
+            prefetch_neighbors(entries_ref.as_slice(), index);
+        })
+    };
+
+    update_page(first);
+    // Warm the next few photos while the first one decodes.
+    {
+        let entries_ref = entries.borrow();
+        for entry in entries_ref.iter().skip(first + 1).take(2) {
+            entry.prefetch();
+        }
+    }
+
+    let carousel_focus = carousel.clone();
+    let page_changed = Rc::clone(&update_page);
+    carousel.connect_page_changed(move |_, index| {
+        carousel_focus.grab_focus();
+        page_changed(index as usize);
     });
 
     let delete_action: Rc<dyn Fn()> = {
         let action_carousel = carousel.clone();
         let action_items = Rc::clone(&items);
+        let action_entries = Rc::clone(&entries);
+        let action_update_page = Rc::clone(&update_page);
         let action_navigation = navigation.clone();
         let action_parent = parent.clone();
         let action_toast = toast.clone();
         Rc::new(move || {
             let index = action_carousel.position().round().max(0.0) as usize;
-            let Some(item) = action_items.get(index) else {
+            let Some((path, name)) = action_items
+                .borrow()
+                .get(index)
+                .map(|item| (item.path.clone(), file_name(&item.path)))
+            else {
                 return;
             };
-            let path = item.path.clone();
-            let name = file_name(&path);
             let dialog = adw::AlertDialog::new(
                 Some(&gettext("Move to Trash?")),
                 Some(&format!(
@@ -608,8 +633,11 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
 
-            let path = path.clone();
+            let path_for_find = path.clone();
             let items = Rc::clone(&action_items);
+            let entries = Rc::clone(&action_entries);
+            let carousel = action_carousel.clone();
+            let update_page = Rc::clone(&action_update_page);
             let navigation = action_navigation.clone();
             let parent = action_parent.clone();
             let toast = action_toast.clone();
@@ -628,30 +656,70 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
                 }
 
                 parent.refresh_latest_media();
-                let remaining = items.len().saturating_sub(1);
-                let new_index = index.min(remaining.saturating_sub(1));
-                let new_page = build_gallery(&parent, new_index);
-
-                // AdwNavigationView::replace() drops every remove-on-pop page
-                // that is not passed to it, including the camera page the
-                // gallery sits on, leaving the rebuilt page without a Back
-                // button. Keep the rest of the stack (normally just the
-                // camera) and replace only the gallery page.
-                let stack = navigation.navigation_stack();
-                let mut pages = Vec::new();
-                for index in 0..stack.n_items() {
-                    let Some(page) = stack
-                        .item(index)
-                        .and_then(|item| item.downcast::<adw::NavigationPage>().ok())
-                    else {
-                        continue;
-                    };
-                    if page.tag().as_deref() != Some("gallery") {
-                        pages.push(page);
+                let actual_index = items
+                    .borrow()
+                    .iter()
+                    .position(|item| item.path == path_for_find)
+                    .unwrap_or(index);
+                let remaining = {
+                    let mut items_ref = items.borrow_mut();
+                    if actual_index < items_ref.len() {
+                        items_ref.remove(actual_index);
                     }
+                    items_ref.len()
+                };
+
+                if remaining == 0 {
+                    if let Some(entry) = entries.borrow_mut().pop() {
+                        entry.unload();
+                    }
+                    let new_page = build_gallery(&parent, 0);
+
+                    // AdwNavigationView::replace() drops every remove-on-pop page
+                    // that is not passed to it, including the camera page the
+                    // gallery sits on, leaving the rebuilt page without a Back
+                    // button. Keep the rest of the stack (normally just the
+                    // camera) and replace only the gallery page.
+                    let stack = navigation.navigation_stack();
+                    let mut pages = Vec::new();
+                    for index in 0..stack.n_items() {
+                        let Some(page) = stack
+                            .item(index)
+                            .and_then(|item| item.downcast::<adw::NavigationPage>().ok())
+                        else {
+                            continue;
+                        };
+                        if page.tag().as_deref() != Some("gallery") {
+                            pages.push(page);
+                        }
+                    }
+                    pages.push(new_page);
+                    navigation.replace(&pages);
+                    return;
                 }
-                pages.push(new_page);
-                navigation.replace(&pages);
+
+                let removed = {
+                    let mut entries_ref = entries.borrow_mut();
+                    if actual_index < entries_ref.len() {
+                        Some(entries_ref.remove(actual_index))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(entry) = removed {
+                    entry.unload();
+                    carousel.remove(&entry.widget);
+                }
+
+                let new_index = actual_index.min(remaining - 1);
+                let target_widget = entries
+                    .borrow()
+                    .get(new_index)
+                    .map(|entry| entry.widget.clone());
+                if let Some(widget) = target_widget {
+                    carousel.scroll_to(&widget, false);
+                }
+                update_page(new_index);
             });
             dialog.present(Some(&action_parent));
         })
@@ -676,7 +744,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         }
 
         if matches!(keyval, gdk::Key::space | gdk::Key::Return) {
-            if let Some(entry) = entries_cb.get(current) {
+            if let Some(entry) = entries_cb.borrow().get(current) {
                 if let Some(video) = entry.video() {
                     video.toggle();
                 }
@@ -685,7 +753,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         }
 
         if matches!(keyval, gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add) {
-            if let Some(entry) = entries_cb.get(current) {
+            if let Some(entry) = entries_cb.borrow().get(current) {
                 if let Some(photo) = entry.photo() {
                     photo.zoom_in();
                 }
@@ -694,7 +762,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         }
 
         if matches!(keyval, gdk::Key::minus | gdk::Key::KP_Subtract) {
-            if let Some(entry) = entries_cb.get(current) {
+            if let Some(entry) = entries_cb.borrow().get(current) {
                 if let Some(photo) = entry.photo() {
                     photo.zoom_out();
                 }
@@ -705,7 +773,7 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         let target = if keyval == gdk::Key::Left {
             current.checked_sub(1)
         } else if keyval == gdk::Key::Right {
-            (current + 1 < entries_cb.len()).then_some(current + 1)
+            (current + 1 < entries_cb.borrow().len()).then_some(current + 1)
         } else {
             None
         };
@@ -713,14 +781,20 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         let Some(target) = target else {
             return gtk::glib::Propagation::Proceed;
         };
-        carousel_cb.scroll_to(&entries_cb[target].widget, true);
+        let target_widget = entries_cb
+            .borrow()
+            .get(target)
+            .map(|entry| entry.widget.clone());
+        if let Some(widget) = target_widget {
+            carousel_cb.scroll_to(&widget, true);
+        }
         gtk::glib::Propagation::Stop
     });
     toolbar.add_controller(keys);
 
     let carousel_focus = carousel.clone();
     let carousel_start = carousel.clone();
-    let start_widget = entries[first].widget.clone();
+    let start_widget = entries.borrow()[first].widget.clone();
     let initial_scroll = Rc::new(Cell::new(false));
     toolbar.connect_map(move |_| {
         carousel_focus.grab_focus();
