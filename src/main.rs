@@ -28,6 +28,7 @@ mod location;
 mod media;
 mod qr;
 mod settings;
+mod wifi;
 mod ui;
 mod window;
 

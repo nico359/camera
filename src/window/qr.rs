@@ -3,6 +3,7 @@
 // Copyright 2026 nico359
 
 use super::*;
+use crate::wifi::{self, WifiQr};
 
 impl super::imp::CameraWindow {
     pub(super) fn setup_qr(&self) {
@@ -117,6 +118,13 @@ impl CameraWindow {
             return;
         };
         let text = detection.text.trim().to_string();
+        if let Some(parsed) = wifi::parse_wifi_qr(&text) {
+            match parsed {
+                Ok(config) => self.show_wifi_dialog(config),
+                Err(error) => self.show_wifi_error(&error, &detection.text),
+            }
+            return;
+        }
         let url = qr_url(&text);
         let heading = if url.is_some() {
             gettext("Open Link?")
@@ -177,6 +185,79 @@ impl CameraWindow {
             _ => {}
         });
         dialog.present(Some(self));
+    }
+
+    fn show_wifi_dialog(&self, config: WifiQr) {
+        let security = match config.security {
+            wifi::WifiSecurity::Open => gettext("Open network"),
+            wifi::WifiSecurity::WpaPsk => gettext("WPA/WPA2"),
+            wifi::WifiSecurity::Sae => gettext("WPA3"),
+        };
+        let body = format!("{}\n{}", config.ssid, security);
+        let dialog = adw::AlertDialog::new(Some(&gettext("Connect to Wi-Fi?")), Some(&body));
+        dialog.add_response("cancel", &gettext("Cancel"));
+        dialog.add_response("connect", &gettext("Connect"));
+        dialog.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("connect"));
+        dialog.set_close_response("cancel");
+
+        let weak = self.downgrade();
+        dialog.connect_response(None, move |_, response| {
+            if response != "connect" {
+                return;
+            }
+            if let Some(window) = weak.upgrade() {
+                window.connect_wifi(config.clone());
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    fn show_wifi_error(&self, error: &str, copy_text: &str) {
+        let dialog = adw::AlertDialog::new(Some(&gettext("Wi-Fi QR Code")), Some(error));
+        dialog.add_response("copy", &gettext("Copy"));
+        dialog.add_response("close", &gettext("Close"));
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("close"));
+        dialog.set_close_response("close");
+
+        let weak = self.downgrade();
+        let copy_text = copy_text.to_string();
+        dialog.connect_response(None, move |_, response| {
+            if response != "copy" {
+                return;
+            }
+            if let Some(display) = gtk::gdk::Display::default() {
+                display.clipboard().set_text(&copy_text);
+            }
+            if let Some(window) = weak.upgrade() {
+                window.show_short_toast(&gettext("Copied to clipboard"));
+            }
+        });
+        dialog.present(Some(self));
+    }
+
+    fn connect_wifi(&self, config: WifiQr) {
+        let ssid = config.ssid.clone();
+        self.show_progress_toast(&format!("{} {}", gettext("Connecting to"), ssid), 0);
+        let weak = glib::SendWeakRef::from(self.downgrade());
+        std::thread::spawn(move || {
+            let result = crate::wifi::connect(&config);
+            glib::idle_add_once(move || {
+                if let Some(window) = weak.upgrade() {
+                    match result {
+                        Ok(()) => window.show_progress_toast(
+                            &format!("{} {}", gettext("Connected to"), ssid),
+                            3,
+                        ),
+                        Err(error) => window.show_progress_toast(
+                            &format!("{}: {}", gettext("Could not connect"), error),
+                            4,
+                        ),
+                    }
+                }
+            });
+        });
     }
 }
 
