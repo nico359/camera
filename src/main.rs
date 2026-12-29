@@ -26,6 +26,7 @@ mod hdr;
 mod level_sensor;
 mod location;
 mod media;
+mod qr;
 mod settings;
 mod ui;
 mod window;

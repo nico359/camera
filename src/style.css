@@ -66,6 +66,18 @@
   background-color: rgba(246, 211, 45, 0.12);
 }
 
+.qr-banner {
+  background-color: rgba(29, 111, 207, 0.9);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 6px 14px;
+}
+
+.qr-banner label {
+  color: #ffffff;
+  font-weight: 600;
+}
+
 .camera-header .flash-off,
 .camera-header image.flash-off {
   color: #9a9996;

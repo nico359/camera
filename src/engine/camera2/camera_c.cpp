@@ -23,6 +23,8 @@ struct fc2_camera {
     // (a queued writer job may still read them while draining).
     std::atomic<fc2_photo_callback> photoCb{nullptr};
     std::atomic<void*>              photoUser{nullptr};
+    std::atomic<fc2_analysis_callback> analysisCb{nullptr};
+    std::atomic<void*>                 analysisUser{nullptr};
 
     CameraSession   session;
     PreviewRenderer renderer;
@@ -126,6 +128,7 @@ void fc2_close(fc2_camera* c)
     // callback may already have been copied out of the session's mutex, so it
     // also checks for a null callback before dereferencing `c`.
     fc2_set_photo_callback(c, nullptr, nullptr);
+    fc2_set_analysis_callback(c, nullptr, nullptr);
     c->session.close();
     delete c;
 }
@@ -183,6 +186,26 @@ void fc2_set_frame_callback(fc2_camera* c, void (*cb)(void*), void* user)
         c->session.setFrameCallback([cb, user] { cb(user); });
     else
         c->session.setFrameCallback({});
+}
+
+void fc2_set_analysis_callback(fc2_camera* c, fc2_analysis_callback cb, void* user)
+{
+    if (!c)
+        return;
+    if (cb) {
+        c->analysisUser.store(user);
+        c->analysisCb.store(cb);
+        c->session.setAnalysisCallback([c](const uint8_t* y, int w, int h, int stride) {
+            auto callback = c->analysisCb.load();
+            if (!callback)
+                return;
+            callback(c->analysisUser.load(), y, w, h, stride ? stride : w);
+        });
+    } else {
+        c->analysisCb.store(nullptr);
+        c->analysisUser.store(nullptr);
+        c->session.setAnalysisCallback({});
+    }
 }
 
 void fc2_set_white_balance(fc2_camera* c, int app_mode)

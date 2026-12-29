@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use super::{CameraBackend, CameraError, CameraInfo, Facing, PhotoSink};
+use super::{AnalysisSink, CameraBackend, CameraError, CameraInfo, Facing, PhotoSink};
 
 #[repr(C)]
 struct fc2_camera {
@@ -80,6 +80,13 @@ extern "C" {
         callback: Option<extern "C" fn(*mut c_void)>,
         user_data: *mut c_void,
     );
+    fn fc2_set_analysis_callback(
+        camera: *mut fc2_camera,
+        callback: Option<
+            extern "C" fn(*mut c_void, *const u8, c_int, c_int, c_int),
+        >,
+        user_data: *mut c_void,
+    );
     fn fc2_capture_photo(camera: *mut fc2_camera, path: *const c_char) -> c_int;
     fn fc2_capture_burst(
         camera: *mut fc2_camera,
@@ -140,6 +147,45 @@ struct PhotoSinkFfi {
     sink: PhotoSink,
 }
 
+struct AnalysisSinkFfi {
+    sink: AnalysisSink,
+}
+
+extern "C" fn analysis_callback_trampoline(
+    user_data: *mut c_void,
+    y: *const u8,
+    width: c_int,
+    height: c_int,
+    row_stride: c_int,
+) {
+    if user_data.is_null()
+        || y.is_null()
+        || width <= 0
+        || height <= 0
+        || row_stride < width
+    {
+        return;
+    }
+
+    // The pointer is `&AnalysisSinkFfi` owned by the live `Camera2Backend`.
+    let sink = unsafe { &*(user_data as *const AnalysisSinkFfi) };
+    let callback = sink
+        .sink
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(callback) = callback.as_ref() {
+        let width = width as usize;
+        let height = height as usize;
+        let stride = row_stride as usize;
+        // The last row may not include trailing stride padding.
+        let len = stride
+            .saturating_mul(height.saturating_sub(1))
+            .saturating_add(width);
+        let data = unsafe { std::slice::from_raw_parts(y, len) };
+        callback(data, width, height, stride);
+    }
+}
+
 extern "C" fn photo_callback_trampoline(user_data: *mut c_void, path: *const c_char, ok: c_int) {
     if user_data.is_null() || path.is_null() {
         return;
@@ -165,10 +211,11 @@ pub struct Camera2Backend {
     device_rotation: i32,
     mirror: bool,
     photo_sink: Box<PhotoSinkFfi>,
+    analysis_sink: Box<AnalysisSinkFfi>,
 }
 
 impl Camera2Backend {
-    pub fn new(photo_sink: PhotoSink) -> Result<Self, CameraError> {
+    pub fn new(photo_sink: PhotoSink, analysis_sink: AnalysisSink) -> Result<Self, CameraError> {
         // On a non-Halium build the engine is compiled with its host stub and
         // this returns 0.  If libhybris is simply missing at runtime the
         // subsequent open() fails with OpenFailed instead.
@@ -181,11 +228,18 @@ impl Camera2Backend {
             device_rotation: 0,
             mirror: false,
             photo_sink: Box::new(PhotoSinkFfi { sink: photo_sink }),
+            analysis_sink: Box::new(AnalysisSinkFfi {
+                sink: analysis_sink,
+            }),
         })
     }
 
     fn photo_sink_ptr(&self) -> *mut c_void {
         &*self.photo_sink as *const PhotoSinkFfi as *mut c_void
+    }
+
+    fn analysis_sink_ptr(&self) -> *mut c_void {
+        &*self.analysis_sink as *const AnalysisSinkFfi as *mut c_void
     }
 
     fn register_callbacks(&self, raw: *mut fc2_camera) {
@@ -197,6 +251,11 @@ impl Camera2Backend {
             fc2_set_device_rotation(raw, self.device_rotation);
             fc2_set_preview_mirror(raw, self.mirror as c_int);
             fc2_set_photo_callback(raw, Some(photo_callback_trampoline), self.photo_sink_ptr());
+            fc2_set_analysis_callback(
+                raw,
+                Some(analysis_callback_trampoline),
+                self.analysis_sink_ptr(),
+            );
         }
     }
 

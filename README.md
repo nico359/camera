@@ -75,6 +75,10 @@ tagging inside a Flatpak. Feature parity with FuriCam or at least close to it is
 - pinch zoom (also `+`/`-`) with a zoom indicator
 - tap-to-focus with a reticle; `F` focuses the center. Focus is applied on
   release and only for a stationary tap, so swipes and pinches don't trigger it
+- live QR code scanning in photo mode from the preview analysis stream: draws
+  a box around detected codes and shows a tappable result banner with Copy and
+  Open actions (links open through the system URI portal); decoding runs off
+  the camera and UI threads and is throttled to a few frames per second
 - flash menu in the header: Off / On / Torch; On uses the still flash,
   Torch is continuous, and front cameras disable the menu. With flash On,
   tap-to-focus uses a brief AF-assist torch and turns it off once focus settles

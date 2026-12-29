@@ -77,6 +77,13 @@ void fc2_set_preview_mirror(fc2_camera* c, int on);
 /* Called on a camera thread when a new frame is ready (schedule a redraw). */
 void fc2_set_frame_callback(fc2_camera* c, void (*cb)(void* user), void* user);
 
+/* Called on a camera thread with the luma plane of the analysis stream while
+ * previewing in photo mode (for QR/barcode scanning).  The pointer is only
+ * valid for the duration of the callback. */
+typedef void (*fc2_analysis_callback)(void* user, const uint8_t* y,
+                                      int width, int height, int row_stride);
+void fc2_set_analysis_callback(fc2_camera* c, fc2_analysis_callback cb, void* user);
+
 /* Controls. */
 void  fc2_set_white_balance(fc2_camera* c, int app_mode); /* 0=Auto 1=Daylight 2=Cloudy 3=Fluor 4=Incand */
 void  fc2_set_zoom(fc2_camera* c, float ratio);           /* 1 .. fc2_max_zoom */

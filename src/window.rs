@@ -31,6 +31,7 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 
 use crate::level_sensor::LevelSensor;
+use crate::qr::{QrDetection, QrScanner};
 use crate::settings::AppSettings;
 use crate::ui::CameraView;
 
@@ -39,6 +40,7 @@ mod location;
 mod manual;
 mod media_thumb;
 mod overlays;
+mod qr;
 mod recording;
 use hdr::HdrBurst;
 use overlays::{draw_grid, draw_level};
@@ -70,6 +72,9 @@ mod imp {
 
         #[template_child]
         pub level_overlay: TemplateChild<gtk::DrawingArea>,
+
+        #[template_child]
+        pub qr_overlay: TemplateChild<gtk::DrawingArea>,
 
         #[template_child]
         pub preview_overlay: TemplateChild<gtk::Overlay>,
@@ -198,6 +203,12 @@ mod imp {
         pub(super) hdr_enabled: Cell<bool>,
         pub(super) hdr_busy: Cell<bool>,
         pub(super) hdr_burst: RefCell<Option<HdrBurst>>,
+        pub(super) qr_scanner: RefCell<Option<QrScanner>>,
+        pub(super) qr_detection: RefCell<Option<QrDetection>>,
+        pub(super) qr_corners: Rc<RefCell<Option<[(f64, f64); 4]>>>,
+        pub(super) qr_clear_tick: RefCell<Option<glib::SourceId>>,
+        pub(super) qr_banner: RefCell<Option<gtk::Button>>,
+        pub(super) qr_label: RefCell<Option<gtk::Label>>,
     }
 
     #[glib::object_subclass]
@@ -227,6 +238,7 @@ mod imp {
             self.setup_manual();
             self.setup_hdr();
             self.setup_location();
+            self.setup_qr();
             self.obj().load_latest_media();
         }
     }

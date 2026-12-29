@@ -694,6 +694,48 @@ impl CameraView {
         self.imp().session.borrow_mut().set_flash_mode(mode);
     }
 
+    /// Install the callback that receives luma frames from the engine's
+    /// preview analysis stream (photo mode only).  It runs on a camera thread.
+    pub fn set_analysis_callback<F>(&self, callback: F)
+    where
+        F: Fn(&[u8], usize, usize, usize) + Send + Sync + 'static,
+    {
+        self.imp()
+            .session
+            .borrow()
+            .set_analysis_callback(Some(Box::new(callback)));
+    }
+
+    /// Map normalized corners from the analysis stream to viewfinder-normalized
+    /// coordinates, reversing the preview crop/rotation and front mirror.
+    pub fn map_analysis_corners(&self, corners: &[(f64, f64); 4]) -> [(f64, f64); 4] {
+        let (rotation, mirrored) = {
+            let session = self.imp().session.borrow();
+            let rotation = (session.sensor_orientation() + 180).rem_euclid(360);
+            let mirrored = session
+                .current()
+                .map(|camera| camera.facing == Facing::Front)
+                .unwrap_or(false);
+            (rotation, mirrored)
+        };
+        let (crop_x, crop_y) = self.imp().photo_crop();
+        let crop_x = f64::from(crop_x.max(0.001));
+        let crop_y = f64::from(crop_y.max(0.001));
+        let rad = -(rotation as f64) * std::f64::consts::PI / 180.0;
+        let (sin, cos) = rad.sin_cos();
+
+        corners.map(|(sx, sy)| {
+            let nx = (sx - 0.5) / crop_x;
+            let ny = (sy - 0.5) / crop_y;
+            let mut vx = cos * nx - sin * ny + 0.5;
+            let vy = sin * nx + cos * ny + 0.5;
+            if mirrored {
+                vx = 1.0 - vx;
+            }
+            (vx.clamp(0.0, 1.0), vy.clamp(0.0, 1.0))
+        })
+    }
+
     /// Map a view-normalized tap to the sensor's active array, then ask the
     /// engine to focus there.  This is the inverse of the preview rotation plus
     /// the front-camera mirror (the same mapping FuriCam uses).

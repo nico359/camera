@@ -48,10 +48,17 @@ pub struct CameraInfo {
 /// main context before touching widgets.
 pub type PhotoCallback = Box<dyn Fn(&str, bool) + Send + Sync + 'static>;
 
+/// Called on a camera thread with the luma plane of the preview analysis
+/// stream (used for live QR scanning).  The slice is only valid during the
+/// call; copy anything that must outlive it.
+pub type AnalysisCallback =
+    Box<dyn Fn(&[u8], usize, usize, usize) + Send + Sync + 'static>;
+
 /// Shared slot between `CameraSession` and the C trampoline.  It is kept
 /// separate from the backend so changing the callback never requires reopening
 /// the camera.
 pub(crate) type PhotoSink = Arc<Mutex<Option<PhotoCallback>>>;
+pub(crate) type AnalysisSink = Arc<Mutex<Option<AnalysisCallback>>>;
 
 #[derive(Debug)]
 pub enum CameraError {
@@ -152,15 +159,21 @@ pub trait CameraBackend {
     fn manual_controls(&self) -> ManualControls;
 }
 
-fn create_backend(photo_sink: PhotoSink) -> Result<Box<dyn CameraBackend>, CameraError> {
+fn create_backend(
+    photo_sink: PhotoSink,
+    analysis_sink: AnalysisSink,
+) -> Result<Box<dyn CameraBackend>, CameraError> {
     #[cfg(feature = "camera2")]
     {
-        Ok(Box::new(camera2::Camera2Backend::new(photo_sink)?))
+        Ok(Box::new(camera2::Camera2Backend::new(
+            photo_sink,
+            analysis_sink,
+        )?))
     }
 
     #[cfg(not(feature = "camera2"))]
     {
-        let _ = photo_sink;
+        let _ = (photo_sink, analysis_sink);
         Err(CameraError::Unavailable)
     }
 }
@@ -199,6 +212,7 @@ pub struct CameraSession {
     current: usize,
     device_rotation: i32,
     photo_sink: PhotoSink,
+    analysis_sink: AnalysisSink,
 }
 
 impl CameraSession {
@@ -235,11 +249,23 @@ impl CameraSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = callback;
     }
 
+    /// Install (or clear) the analysis-stream callback.  The callback receives
+    /// luma frames on a camera thread while the photo preview is active.
+    pub fn set_analysis_callback(&self, callback: Option<AnalysisCallback>) {
+        *self
+            .analysis_sink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = callback;
+    }
+
     /// Open the first back camera (or the first camera if there is no back one).
     pub fn open_first(&mut self) -> Result<(), CameraError> {
         self.close();
 
-        let mut backend = create_backend(Arc::clone(&self.photo_sink))?;
+        let mut backend = create_backend(
+            Arc::clone(&self.photo_sink),
+            Arc::clone(&self.analysis_sink),
+        )?;
         let mut cameras = backend.open_first()?;
         label_cameras(&mut cameras);
 
