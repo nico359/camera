@@ -491,12 +491,20 @@ fn build_gallery(parent: &CameraWindow, start_index: usize) -> adw::NavigationPa
         entries.push(PageEntry::empty(page));
     } else {
         let items_ref = items.borrow();
-        for (index, item) in items_ref.iter().enumerate() {
-            let back = (index == 0 && item.kind == MediaKind::Photo).then(|| {
-                let navigation = navigation.downgrade();
+        let carousel_back = carousel.downgrade();
+        let navigation_back = navigation.downgrade();
+        for item in items_ref.iter() {
+            let back = (item.kind == MediaKind::Photo).then(|| {
+                let carousel = carousel_back.clone();
+                let navigation = navigation_back.clone();
                 Rc::new(move || {
-                    if let Some(navigation) = navigation.upgrade() {
-                        navigation.pop();
+                    let at_newest = carousel
+                        .upgrade()
+                        .is_some_and(|carousel| carousel.position().round().max(0.0) as usize == 0);
+                    if at_newest {
+                        if let Some(navigation) = navigation.upgrade() {
+                            navigation.pop();
+                        }
                     }
                 }) as Rc<dyn Fn()>
             });
