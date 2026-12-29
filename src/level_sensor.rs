@@ -6,8 +6,13 @@
 //!
 //! iio-sensor-proxy only exposes a coarse orientation/tilt string, so the
 //! level uses the SensorFW accelerometer service FuriCam uses on FuriOS.  It
-//! polls `xyz` at ~30 Hz while enabled and reports the roll error in degrees
-//! relative to the nearest 90° (portrait or landscape).
+//! polls `xyz` at ~30 Hz while enabled and reports the absolute roll angle in
+//! degrees.
+//!
+//! SensorFW creates the per-sensor D-Bus object lazily: a client must call
+//! `SensorManager.loadPlugin` and `SensorManager.requestSensor` before
+//! `/SensorManager/accelerometersensor` exists.  The returned session ID is
+//! then used for start/stop and must be released when the level is disabled.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -19,6 +24,9 @@ use gtk::glib;
 use gtk::glib::variant::ToVariant;
 
 const SERVICE: &str = "com.nokia.SensorService";
+const MANAGER_OBJECT: &str = "/SensorManager";
+const MANAGER_INTERFACE: &str = "local.SensorManager";
+const SENSOR_ID: &str = "accelerometersensor";
 const OBJECT: &str = "/SensorManager/accelerometersensor";
 const INTERFACE: &str = "local.AccelerometerSensor";
 
@@ -28,8 +36,10 @@ pub struct LevelSensor {
 }
 
 struct Inner {
-    proxy: Option<gio::DBusProxy>,
-    session_id: i32,
+    manager: Option<gio::DBusProxy>,
+    sensor: RefCell<Option<gio::DBusProxy>>,
+    session_id: Cell<i32>,
+    pid: i64,
     pending: Cell<bool>,
     active: Cell<bool>,
     callback: Box<dyn Fn(f64)>,
@@ -37,7 +47,72 @@ struct Inner {
 
 impl LevelSensor {
     pub fn new(callback: impl Fn(f64) + 'static) -> Self {
-        let proxy = match gio::DBusProxy::for_bus_sync(
+        let manager = match gio::DBusProxy::for_bus_sync(
+            gio::BusType::System,
+            gio::DBusProxyFlags::NONE,
+            None,
+            SERVICE,
+            MANAGER_OBJECT,
+            MANAGER_INTERFACE,
+            None::<&gio::Cancellable>,
+        ) {
+            Ok(proxy) => Some(proxy),
+            Err(error) => {
+                eprintln!("camera: SensorFW sensor manager unavailable: {error}");
+                None
+            }
+        };
+
+        Self {
+            inner: Rc::new(Inner {
+                manager,
+                sensor: RefCell::new(None),
+                session_id: Cell::new(-1),
+                pid: std::process::id() as i64,
+                pending: Cell::new(false),
+                active: Cell::new(false),
+                callback: Box::new(callback),
+            }),
+            timeout: RefCell::new(None),
+        }
+    }
+
+    /// Load the accelerometer plugin and start a fresh SensorFW session.
+    /// Returns the sensor proxy and session ID on success.
+    fn open_session(&self) -> Option<(gio::DBusProxy, i32)> {
+        let manager = self.inner.manager.as_ref()?;
+        let timeout = 500;
+
+        if let Err(error) = manager.call_sync(
+            "loadPlugin",
+            Some(&(SENSOR_ID,).to_variant()),
+            gio::DBusCallFlags::NONE,
+            timeout,
+            None::<&gio::Cancellable>,
+        ) {
+            eprintln!("camera: could not load SensorFW accelerometer plugin: {error}");
+            return None;
+        }
+
+        let request = manager
+            .call_sync(
+                "requestSensor",
+                Some(&(SENSOR_ID, self.inner.pid).to_variant()),
+                gio::DBusCallFlags::NONE,
+                timeout,
+                None::<&gio::Cancellable>,
+            )
+            .ok()
+            .and_then(|reply| reply.get::<(i32,)>())
+            .map(|(session_id,)| session_id)
+            .filter(|session_id| *session_id >= 0);
+
+        let Some(session_id) = request else {
+            eprintln!("camera: could not request SensorFW accelerometer session");
+            return None;
+        };
+
+        let sensor = gio::DBusProxy::for_bus_sync(
             gio::BusType::System,
             gio::DBusProxyFlags::NONE,
             None,
@@ -45,23 +120,59 @@ impl LevelSensor {
             OBJECT,
             INTERFACE,
             None::<&gio::Cancellable>,
-        ) {
-            Ok(proxy) => Some(proxy),
+        );
+        let sensor = match sensor {
+            Ok(proxy) => proxy,
             Err(error) => {
-                eprintln!("camera: SensorFW accelerometer unavailable: {error}");
-                None
+                eprintln!("camera: SensorFW accelerometer proxy unavailable: {error}");
+                self.release_session(session_id);
+                return None;
             }
         };
 
-        Self {
-            inner: Rc::new(Inner {
-                proxy,
-                session_id: glib::random_int_range(1000, 10_000),
-                pending: Cell::new(false),
-                active: Cell::new(false),
-                callback: Box::new(callback),
-            }),
-            timeout: RefCell::new(None),
+        if let Err(error) = sensor.call_sync(
+            "start",
+            Some(&(session_id,).to_variant()),
+            gio::DBusCallFlags::NONE,
+            timeout,
+            None::<&gio::Cancellable>,
+        ) {
+            eprintln!("camera: could not start SensorFW accelerometer: {error}");
+            self.release_session(session_id);
+            return None;
+        }
+
+        let _ = sensor.call_sync(
+            "setInterval",
+            Some(&(session_id, 33_i32).to_variant()),
+            gio::DBusCallFlags::NONE,
+            timeout,
+            None::<&gio::Cancellable>,
+        );
+
+        Some((sensor, session_id))
+    }
+
+    fn release_session(&self, session_id: i32) {
+        if let Some(sensor) = self.inner.sensor.borrow().as_ref() {
+            if let Err(error) = sensor.call_sync(
+                "stop",
+                Some(&(session_id,).to_variant()),
+                gio::DBusCallFlags::NONE,
+                500,
+                None::<&gio::Cancellable>,
+            ) {
+                eprintln!("camera: could not stop SensorFW accelerometer: {error}");
+            }
+        }
+        if let Some(manager) = self.inner.manager.as_ref() {
+            let _ = manager.call_sync(
+                "releaseSensor",
+                Some(&(SENSOR_ID, session_id, self.inner.pid).to_variant()),
+                gio::DBusCallFlags::NONE,
+                500,
+                None::<&gio::Cancellable>,
+            );
         }
     }
 
@@ -71,22 +182,13 @@ impl LevelSensor {
         }
 
         if active {
-            let Some(proxy) = self.inner.proxy.as_ref() else {
+            let Some((proxy, session_id)) = self.open_session() else {
                 return;
             };
-            let params = (self.inner.session_id,).to_variant();
-            if let Err(error) = proxy.call_sync(
-                "start",
-                Some(&params),
-                gio::DBusCallFlags::NONE,
-                500,
-                None::<&gio::Cancellable>,
-            ) {
-                eprintln!("camera: could not start SensorFW accelerometer: {error}");
-                return;
-            }
-
+            *self.inner.sensor.borrow_mut() = Some(proxy.clone());
+            self.inner.session_id.set(session_id);
             self.inner.active.set(true);
+
             let inner = Rc::clone(&self.inner);
             let id = glib::timeout_add_local(Duration::from_millis(33), move || {
                 if !inner.active.get() {
@@ -95,7 +197,7 @@ impl LevelSensor {
                 if inner.pending.get() {
                     return glib::ControlFlow::Continue;
                 }
-                let Some(proxy) = inner.proxy.as_ref().cloned() else {
+                let Some(proxy) = inner.sensor.borrow().as_ref().cloned() else {
                     return glib::ControlFlow::Break;
                 };
 
@@ -135,16 +237,11 @@ impl LevelSensor {
             if let Some(id) = self.timeout.borrow_mut().take() {
                 id.remove();
             }
-            if let Some(proxy) = self.inner.proxy.as_ref() {
-                let params = (self.inner.session_id,).to_variant();
-                let _ = proxy.call_sync(
-                    "stop",
-                    Some(&params),
-                    gio::DBusCallFlags::NONE,
-                    500,
-                    None::<&gio::Cancellable>,
-                );
+            let session_id = self.inner.session_id.replace(-1);
+            if session_id >= 0 {
+                self.release_session(session_id);
             }
+            self.inner.sensor.borrow_mut().take();
         }
     }
 }
