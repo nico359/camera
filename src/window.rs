@@ -975,8 +975,8 @@ impl CameraWindow {
         let limits = *imp.manual_limits.borrow();
         if limits.ev_max > limits.ev_min && !imp.manual_active.get() {
             let ev = imp.ev_control.get();
-            let ev_width = 64.0;
-            let ev_height = 150.0;
+            let ev_width = ev.measure(gtk::Orientation::Horizontal, -1).1.max(32) as f64;
+            let ev_height = ev.measure(gtk::Orientation::Vertical, -1).1.max(80) as f64;
             let gap = 8.0;
             let overlay_width = overlay.width() as f64;
             let prefer_left = x > overlay_width / 2.0;

@@ -36,9 +36,8 @@
 
 
 .ev-control {
-  background-color: rgba(0, 0, 0, 0.42);
-  border-radius: 12px;
-  padding: 4px;
+  background-color: transparent;
+  padding: 0;
 }
 
 .manual-panel {

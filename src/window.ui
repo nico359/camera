@@ -311,7 +311,6 @@
                         <property name="valign">start</property>
                         <property name="orientation">vertical</property>
                         <property name="spacing">2</property>
-                        <property name="height-request">150</property>
                         <style>
                           <class name="ev-control"/>
                         </style>
@@ -325,7 +324,7 @@
                           <object class="GtkScale" id="ev_touch_scale">
                             <property name="orientation">vertical</property>
                             <property name="height-request">120</property>
-                            <property name="width-request">40</property>
+                            <property name="width-request">32</property>
                             <property name="draw-value">False</property>
                             <property name="adjustment">
                               <object class="GtkAdjustment">
