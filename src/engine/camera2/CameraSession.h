@@ -152,7 +152,7 @@ public:
     // sequential captures — the HAL pipelines them as one batch.  The photo
     // callback fires once per frame (in order).  HDR burst uses this.
     // When evBrackets is provided (same size as paths), each request gets a
-    // different AE exposure compensation step (e.g. {-4, 0, +4} for ±2 EV).
+    // different AE exposure compensation step (e.g. {-2, 0, +2} for ±2 EV).
     // ponytail: ACameraCaptureSession_capture(numRequests=N) IS the NDK burst.
     bool captureBurst(const std::vector<std::string>& paths, int deviceRotation = 0,
                       const std::vector<int>& evBrackets = {});

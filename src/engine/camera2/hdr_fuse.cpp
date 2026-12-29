@@ -69,6 +69,25 @@ int fc2_hdr_fuse(const char* const* paths, int count, const char* output,
         cv::Mat fused;
         cv::Ptr<cv::MergeMertens> merger = cv::createMergeMertens(1.2f, 1.0f, 0.8f);
         merger->process(aligned, fused);
+
+        // Mertens compresses every region toward mid-grey, which lifts the
+        // whole frame well above the neutral exposure and can make already
+        // bright highlights look brighter.  Anchor the fused mean luminance to
+        // the EV0 frame so HDR recovers shadows/highlights without globally
+        // over-brightening the shot.
+        const cv::Mat& ev0 = aligned.size() > 1 ? aligned[1] : aligned[0];
+        cv::Mat ev0_gray, fused_gray;
+        cv::cvtColor(ev0, ev0_gray, cv::COLOR_BGR2GRAY);
+        cv::cvtColor(fused, fused_gray, cv::COLOR_BGR2GRAY);
+        const double ev0_mean = cv::mean(ev0_gray)[0] / 255.0;
+        const double fused_mean = cv::mean(fused_gray)[0];
+        double gain = 1.0;
+        if (ev0_mean > 0.0 && fused_mean > ev0_mean) {
+            gain = std::clamp(ev0_mean / fused_mean, 0.4, 1.0);
+            fused *= gain;
+        }
+        std::fprintf(stderr, "HDR: exposure match EV0 %.3f fused %.3f gain %.3f\n",
+                     ev0_mean, fused_mean, gain);
         aligned.clear();
 
         cv::Mat fused8;

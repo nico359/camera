@@ -1462,7 +1462,7 @@ bool CameraSession::captureBurst(const std::vector<std::string>& paths,
                 baseNs  = resultExposureNs_ > 0 ? resultExposureNs_ : 33'333'333LL;
                 baseIso = resultIso_         > 0 ? resultIso_        : 400;
             }
-            int ev = evBrackets[i];  // stops: -3, 0, +3
+            int ev = evBrackets[i];  // stops, e.g. -2, 0, +2
             int64_t expNs = static_cast<int64_t>(
                 std::round(static_cast<double>(baseNs) * std::pow(2.0, ev)));
             expNs = std::clamp(expNs, openExpMinNs_, openExpMaxNs_);

@@ -15,9 +15,9 @@ use std::ffi::{c_char, c_int, CString};
 #[cfg(feature = "camera2")]
 use std::os::unix::ffi::OsStrExt;
 
-/// EV steps submitted to the engine.  The neutral frame supplies the EXIF
-/// metadata for the fused result.
-pub const EV_BRACKETS: [i32; 3] = [-3, 0, 3];
+/// EV steps submitted to the engine.  The neutral frame (index 1) supplies the
+/// EXIF metadata for the fused result and acts as the brightness reference.
+pub const EV_BRACKETS: [i32; 3] = [-2, 0, 2];
 
 /// Internal fusion resolution.  The long edge is kept around 1280 px
 /// regardless of the selected 12 MP or 20 MP output, which keeps the OpenCV
