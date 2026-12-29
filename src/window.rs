@@ -34,134 +34,21 @@ use crate::level_sensor::LevelSensor;
 use crate::settings::AppSettings;
 use crate::ui::CameraView;
 
-/// In-flight HDR burst state, collected from the still-capture callbacks.
-struct HdrBurst {
-    temp_paths: Vec<PathBuf>,
-    output_path: PathBuf,
-    ev0_path: Option<PathBuf>,
-    callbacks: u8,
-    failed: bool,
-}
+mod hdr;
+mod location;
+mod manual;
+mod media_thumb;
+mod overlays;
+mod recording;
+use hdr::HdrBurst;
+use overlays::{draw_grid, draw_level};
 
-/// 3x3 composition grid, drawn over the preview image itself.
-fn draw_grid(cr: &gtk::cairo::Context, width: f64, height: f64) {
-    for i in 1..3 {
-        let x = width * i as f64 / 3.0;
-        cr.move_to(x, 0.0);
-        cr.line_to(x, height);
-        let _ = cr.stroke();
 
-        let y = height * i as f64 / 3.0;
-        cr.move_to(0.0, y);
-        cr.line_to(width, y);
-        let _ = cr.stroke();
-    }
-}
 
-/// Name the fused HDR result next to the normal photo path, marking it _HDR.
-fn next_hdr_path() -> Result<PathBuf, String> {
-    let path = crate::media::next_photo_path()?;
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| "invalid photo path".to_string())?;
-    Ok(path.with_file_name(format!("{stem}_HDR.jpg")))
-}
 
-/// Render one decoded video frame at up to `max_size` on its longest edge.
-fn snapshot_media(
-    stream: &gtk::MediaFile,
-    max_size: f64,
-    renderer: &gtk::gsk::Renderer,
-) -> Option<gtk::gdk::Texture> {
-    let width = stream.intrinsic_width() as f64;
-    let height = stream.intrinsic_height() as f64;
-    if width <= 0.0 || height <= 0.0 {
-        return None;
-    }
 
-    let scale = (max_size / width.max(height)).min(1.0);
-    let snapshot = gtk::Snapshot::new();
-    stream.snapshot(&snapshot, width * scale, height * scale);
-    let node = snapshot.to_node()?;
-    Some(renderer.render_texture(&node, None))
-}
 
-/// Render a square, centre-cropped video frame for the last-media thumbnail.
-fn snapshot_media_square(
-    stream: &gtk::MediaFile,
-    size: f64,
-    renderer: &gtk::gsk::Renderer,
-) -> Option<gtk::gdk::Texture> {
-    let width = stream.intrinsic_width() as f64;
-    let height = stream.intrinsic_height() as f64;
-    if width <= 0.0 || height <= 0.0 {
-        return None;
-    }
 
-    // Cover the square, then crop the overflow.
-    let scale = (size / width).max(size / height);
-    let draw_width = width * scale;
-    let draw_height = height * scale;
-    let snapshot = gtk::Snapshot::new();
-    snapshot.push_clip(&gtk::graphene::Rect::new(
-        0.0,
-        0.0,
-        size as f32,
-        size as f32,
-    ));
-    snapshot.translate(&gtk::graphene::Point::new(
-        ((size - draw_width) / 2.0) as f32,
-        ((size - draw_height) / 2.0) as f32,
-    ));
-    stream.snapshot(&snapshot, draw_width, draw_height);
-    snapshot.pop();
-    let node = snapshot.to_node()?;
-    Some(renderer.render_texture(&node, None))
-}
-
-fn draw_level_segments(cr: &gtk::cairo::Context, half: f64, gap: f64) {
-    cr.move_to(-half, 0.0);
-    cr.line_to(-gap, 0.0);
-    let _ = cr.stroke();
-
-    cr.move_to(gap, 0.0);
-    cr.line_to(half, 0.0);
-    let _ = cr.stroke();
-}
-
-/// FuriCam-style rotating level line. `angle` is the absolute roll angle from
-/// the accelerometer; the line turns with the device and is green when within
-/// 1.5° of horizontal in any of the four orientations.
-fn draw_level(cr: &gtk::cairo::Context, width: f64, height: f64, angle: f64) {
-    let center_x = width / 2.0;
-    let center_y = height / 2.0;
-    let half = (width * 0.18).min(90.0);
-    let gap = 6.0;
-
-    let normalized = angle.rem_euclid(360.0);
-    let nearest = (normalized / 90.0).round() * 90.0;
-    let error = (normalized - nearest).abs();
-    let level = error < 1.5 || (360.0 - error) < 1.5;
-
-    let _ = cr.save();
-    cr.translate(center_x, center_y);
-    cr.rotate(angle.to_radians());
-
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
-    cr.set_line_width(4.0);
-    draw_level_segments(cr, half, gap);
-
-    if level {
-        cr.set_source_rgba(0.2, 0.82, 0.4, 0.95);
-    } else {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.65);
-    }
-    cr.set_line_width(2.0);
-    draw_level_segments(cr, half, gap);
-
-    let _ = cr.restore();
-}
 
 mod imp {
     use super::*;
@@ -415,80 +302,6 @@ mod imp {
                 });
         }
 
-        fn setup_manual(&self) {
-            let weak = self.obj().downgrade();
-            self.manual_controls_button.connect_toggled(move |button| {
-                if let Some(window) = weak.upgrade() {
-                    button.remove_css_class("pro-on");
-                    if button.is_active() {
-                        button.add_css_class("pro-on");
-                    }
-                    if button.is_active() && window.imp().hdr_enabled.get() {
-                        window.imp().hdr_button.set_active(false);
-                    }
-                    window
-                        .imp()
-                        .manual_revealer
-                        .set_reveal_child(button.is_active());
-                    window.update_preview_panel_margin(button.is_active());
-                }
-            });
-
-            for scale in [&self.iso_scale, &self.shutter_scale] {
-                let weak = self.obj().downgrade();
-                scale.connect_value_changed(move |_| {
-                    if let Some(window) = weak.upgrade() {
-                        if !window.imp().manual_syncing.get() {
-                            window.apply_manual_exposure();
-                        }
-                    }
-                });
-            }
-
-            let weak = self.obj().downgrade();
-            self.exposure_auto_button.connect_clicked(move |button| {
-                if let Some(window) = weak.upgrade() {
-                    if button.is_active() {
-                        window.imp().camera_view.get().set_auto_exposure();
-                        window.imp().manual_active.set(false);
-                        window.update_manual_sensitivity();
-                    } else {
-                        window.apply_manual_exposure();
-                    }
-                }
-            });
-
-            let weak = self.obj().downgrade();
-            self.ev_touch_scale.connect_value_changed(move |_| {
-                if let Some(window) = weak.upgrade() {
-                    if !window.imp().manual_syncing.get() {
-                        window.apply_ev_touch();
-                    }
-                }
-            });
-
-            let weak = self.obj().downgrade();
-            self.ae_lock_button.connect_toggled(move |button| {
-                if let Some(window) = weak.upgrade() {
-                    window
-                        .imp()
-                        .camera_view
-                        .get()
-                        .set_ae_lock(button.is_active());
-                }
-            });
-
-            let weak = self.obj().downgrade();
-            self.awb_lock_button.connect_toggled(move |button| {
-                if let Some(window) = weak.upgrade() {
-                    window
-                        .imp()
-                        .camera_view
-                        .get()
-                        .set_awb_lock(button.is_active());
-                }
-            });
-        }
 
         fn setup_hdr(&self) {
             let weak = self.obj().downgrade();
@@ -517,26 +330,6 @@ mod imp {
             self.hdr_button.set_sensitive(false);
         }
 
-        fn setup_location(&self) {
-            // Location updates are polled only while geotagging is enabled;
-            // start_location/stop_location install and remove the timer.
-            let weak = self.obj().downgrade();
-            self.settings
-                .gio()
-                .connect_changed(Some("geotag-photos"), move |_, _| {
-                    if let Some(window) = weak.upgrade() {
-                        if window.imp().settings.geotag_photos() {
-                            window.start_location();
-                        } else {
-                            window.stop_location();
-                        }
-                    }
-                });
-
-            if self.settings.geotag_photos() {
-                self.obj().start_location();
-            }
-        }
 
         fn setup_actions(&self) {
             let window = self.obj();
@@ -835,58 +628,12 @@ mod imp {
     }
 }
 
-fn iso_bounds(limits: crate::camera::ManualControls) -> (f64, f64) {
-    let min = limits.iso_min.max(1) as f64;
-    let max = limits.iso_max.max(limits.iso_min + 1) as f64;
-    (min, max)
-}
 
-fn iso_from_slider(limits: crate::camera::ManualControls, t: f64) -> i32 {
-    let (min, max) = iso_bounds(limits);
-    if max <= min {
-        return min as i32;
-    }
-    (min * (max / min).powf(t.clamp(0.0, 1.0))).round() as i32
-}
 
-fn slider_from_iso(limits: crate::camera::ManualControls, iso: i32) -> f64 {
-    let (min, max) = iso_bounds(limits);
-    if max <= min {
-        return 0.5;
-    }
-    ((iso.max(min as i32) as f64 / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
-}
 
-fn ns_bounds(limits: crate::camera::ManualControls) -> (f64, f64) {
-    let min = limits.exposure_min_ns.max(1) as f64;
-    let max = limits.exposure_max_ns.max(limits.exposure_min_ns + 1) as f64;
-    (min, max)
-}
 
-fn ns_from_slider(limits: crate::camera::ManualControls, t: f64) -> i64 {
-    let (min, max) = ns_bounds(limits);
-    if max <= min {
-        return min as i64;
-    }
-    (min * (max / min).powf(t.clamp(0.0, 1.0))).round() as i64
-}
 
-fn slider_from_ns(limits: crate::camera::ManualControls, ns: i64) -> f64 {
-    let (min, max) = ns_bounds(limits);
-    if max <= min {
-        return 0.5;
-    }
-    ((ns.max(min as i64) as f64 / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
-}
 
-fn format_shutter(ns: i64) -> String {
-    let ns = ns.max(1);
-    if ns >= 500_000_000 {
-        format!("{:.1} s", ns as f64 / 1_000_000_000.0)
-    } else {
-        format!("1/{:.0} s", 1_000_000_000.0 / ns as f64)
-    }
-}
 
 glib::wrapper! {
     pub struct CameraWindow(ObjectSubclass<imp::CameraWindow>)
@@ -1246,87 +993,9 @@ impl CameraWindow {
         *self.imp().focus_tick.borrow_mut() = Some(id);
     }
 
-    fn start_recording(&self) {
-        self.clear_focus_assist();
-        let path = match crate::media::next_video_path() {
-            Ok(path) => path,
-            Err(error) => {
-                self.show_toast(&format!("{}: {error}", gettext("Could not prepare video")));
-                return;
-            }
-        };
 
-        match self.imp().camera_view.start_recording(&path) {
-            Ok(()) => {
-                *self.imp().recording_path.borrow_mut() = Some(path);
-                self.imp().recording_started.set(Some(Instant::now()));
-                self.imp().recording_label.set_label("● 00:00");
-                self.imp().recording_label.set_visible(true);
-                self.start_recording_tick();
-                self.update_mode_ui();
-            }
-            Err(error) => {
-                self.show_toast(&format!(
-                    "{}: {error}",
-                    gettext("Could not start recording")
-                ));
-            }
-        }
-    }
 
-    fn stop_recording(&self) {
-        let path = self.imp().recording_path.borrow_mut().take();
-        let result = self.imp().camera_view.stop_recording();
 
-        self.stop_recording_tick();
-        self.imp().recording_started.set(None);
-        self.imp().recording_label.set_visible(false);
-        self.update_mode_ui();
-
-        match result {
-            Ok(false) => {
-                if let Some(path) = path {
-                    self.update_media_thumbnail(&path);
-                }
-                self.show_short_toast(&gettext("Video saved"));
-            }
-            Ok(true) => self.show_toast(&gettext("Video may be incomplete")),
-            Err(error) => {
-                self.show_toast(&format!("{}: {error}", gettext("Recording failed")));
-            }
-        }
-    }
-
-    fn start_recording_tick(&self) {
-        if self.imp().recording_tick.borrow().is_some() {
-            return;
-        }
-
-        let weak = self.downgrade();
-        let id = glib::timeout_add_local(Duration::from_secs(1), move || match weak.upgrade() {
-            Some(window) => {
-                let Some(started) = window.imp().recording_started.get() else {
-                    return glib::ControlFlow::Break;
-                };
-                let seconds = started.elapsed().as_secs();
-                window.imp().recording_label.set_label(&format!(
-                    "● {:02}:{:02}",
-                    seconds / 60,
-                    seconds % 60
-                ));
-                glib::ControlFlow::Continue
-            }
-            None => glib::ControlFlow::Break,
-        });
-
-        *self.imp().recording_tick.borrow_mut() = Some(id);
-    }
-
-    fn stop_recording_tick(&self) {
-        if let Some(id) = self.imp().recording_tick.borrow_mut().take() {
-            id.remove();
-        }
-    }
 
     fn capture_photo(&self) {
         self.clear_focus_assist();
@@ -1352,133 +1021,8 @@ impl CameraWindow {
         }
     }
 
-    fn capture_hdr(&self) {
-        let imp = self.imp();
-        let output_path = match next_hdr_path() {
-            Ok(path) => path,
-            Err(error) => {
-                self.show_toast(&format!("{}: {error}", gettext("Could not prepare photo")));
-                return;
-            }
-        };
 
-        let stem = output_path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("hdr");
-        let temp_dir = std::env::temp_dir();
-        let temp_paths: Vec<PathBuf> = (0..crate::hdr::EV_BRACKETS.len())
-            .map(|index| temp_dir.join(format!("camera_hdr_{stem}_{index}.jpg")))
-            .collect();
 
-        let timeout_output = output_path.clone();
-        let ev0_path = if imp.settings.hdr_save_ev0() {
-            Some(output_path.with_file_name(format!("{stem}_EV0.jpg")))
-        } else {
-            None
-        };
-        *imp.hdr_burst.borrow_mut() = Some(HdrBurst {
-            temp_paths: temp_paths.clone(),
-            output_path,
-            ev0_path,
-            callbacks: 0,
-            failed: false,
-        });
-        imp.hdr_busy.set(true);
-        self.update_mode_ui();
-        self.show_progress_toast(&gettext("Hold still…"), 1);
-
-        // The HAL normally reports all three stills, but a stuck burst must
-        // not leave the shutter disabled forever.
-        let weak = self.downgrade();
-        glib::timeout_add_local_once(Duration::from_secs(5), move || {
-            if let Some(window) = weak.upgrade() {
-                let burst = {
-                    let mut slot = window.imp().hdr_burst.borrow_mut();
-                    if slot
-                        .as_ref()
-                        .is_some_and(|burst| burst.output_path == timeout_output)
-                    {
-                        slot.take()
-                    } else {
-                        None
-                    }
-                };
-                if let Some(burst) = burst {
-                    window.finish_hdr_failure(burst);
-                }
-            }
-        });
-
-        if let Err(error) = imp
-            .camera_view
-            .get()
-            .capture_burst(&temp_paths, &crate::hdr::EV_BRACKETS)
-        {
-            *imp.hdr_burst.borrow_mut() = None;
-            imp.hdr_busy.set(false);
-            for path in &temp_paths {
-                let _ = std::fs::remove_file(path);
-            }
-            self.update_mode_ui();
-            self.show_toast(&format!(
-                "{}: {error}",
-                gettext("Could not start HDR capture")
-            ));
-        }
-    }
-
-    fn start_hdr_processing(&self, burst: HdrBurst) {
-        self.show_progress_toast(&gettext("Processing HDR…"), 0);
-        let temp_paths = burst.temp_paths;
-        let output_path = burst.output_path;
-        let ev0_path = burst.ev0_path;
-        let weak = glib::SendWeakRef::from(self.downgrade());
-        std::thread::spawn(move || {
-            let ev0_saved = ev0_path
-                .as_ref()
-                .is_some_and(|path| std::fs::copy(&temp_paths[1], path).is_ok());
-            let result = crate::hdr::process_brackets(&temp_paths, &output_path);
-            if std::env::var_os("CAMERA_KEEP_HDR_TEMPS").is_none() {
-                for path in &temp_paths {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-            glib::idle_add_once(move || {
-                if let Some(window) = weak.upgrade() {
-                    window.imp().hdr_busy.set(false);
-                    window.update_mode_ui();
-                    match result {
-                        Ok(()) => {
-                            if ev0_saved {
-                                if let Some(ev0_path) = &ev0_path {
-                                    window.tag_photo_location(ev0_path);
-                                }
-                            }
-                            window.tag_photo_location(&output_path);
-                            window.show_progress_toast(&gettext("HDR photo saved"), 2);
-                        }
-                        Err(error) => {
-                            let _ = std::fs::remove_file(&output_path);
-                            window.show_progress_toast(
-                                &format!("{}: {error}", gettext("HDR processing failed")),
-                                4,
-                            );
-                        }
-                    }
-                }
-            });
-        });
-    }
-
-    fn finish_hdr_failure(&self, burst: HdrBurst) {
-        for path in &burst.temp_paths {
-            let _ = std::fs::remove_file(path);
-        }
-        self.imp().hdr_busy.set(false);
-        self.update_mode_ui();
-        self.show_progress_toast(&gettext("HDR capture failed"), 3);
-    }
 
     fn flip_camera(&self) {
         self.clear_focus_assist();
@@ -1529,118 +1073,11 @@ impl CameraWindow {
         self.update_mode_ui();
     }
 
-    /// Reserve space below the preview for the Pro panel only when the current
-    /// preview aspect leaves vertical slack (e.g. 4:3). 16:9 is height-limited,
-    /// so the panel overlays it instead of shrinking the image.
-    fn update_preview_panel_margin(&self, open: bool) {
-        let imp = self.imp();
-        let spacer = imp.preview_panel_spacer.get();
-        if !open {
-            spacer.set_size_request(-1, 0);
-            return;
-        }
 
-        // Portrait 4:3, 5:4, 1:1 and similar leave vertical slack, so reserve
-        // the panel's height and move the preview up. 16:9 is height-limited,
-        // so the panel overlays it instead of shrinking the image.
-        let aspect = imp.camera_view.get().preview_aspect();
-        let reserve = if aspect > 0.65 { 220 } else { 0 };
-        spacer.set_size_request(-1, reserve);
-    }
 
-    fn update_manual_controls(&self) {
-        let imp = self.imp();
-        let view = imp.camera_view.get();
-        let limits = if view.ready() {
-            view.manual_controls()
-        } else {
-            crate::camera::ManualControls::default()
-        };
-        *imp.manual_limits.borrow_mut() = limits;
 
-        if !view.ready() {
-            imp.iso_scale.set_sensitive(false);
-            imp.shutter_scale.set_sensitive(false);
-            imp.exposure_auto_button.set_sensitive(false);
-            return;
-        }
 
-        // A camera or mode change invalidates the old exposure values.
-        imp.manual_syncing.set(true);
-        imp.exposure_auto_button.set_active(true);
-        imp.manual_active.set(false);
-        imp.iso_scale.set_value(slider_from_iso(limits, 400));
-        imp.shutter_scale
-            .set_value(slider_from_ns(limits, 16_666_667));
-        imp.ae_lock_button.set_active(false);
-        imp.awb_lock_button.set_active(false);
-        view.set_auto_exposure();
-        view.set_ae_lock(false);
-        view.set_awb_lock(false);
 
-        let ev = imp.ev_touch_scale.adjustment();
-        ev.set_lower(limits.ev_min as f64);
-        ev.set_upper(limits.ev_max as f64);
-        ev.set_value(0.0);
-        imp.ev_control.set_visible(false);
-        imp.manual_syncing.set(false);
-
-        self.update_manual_labels();
-        self.update_manual_sensitivity();
-        self.update_preview_panel_margin(imp.manual_revealer.reveals_child());
-    }
-
-    fn update_manual_sensitivity(&self) {
-        let imp = self.imp();
-        let limits = *imp.manual_limits.borrow();
-        imp.iso_scale.set_sensitive(limits.supported);
-        imp.shutter_scale.set_sensitive(limits.supported);
-        imp.exposure_auto_button.set_sensitive(limits.supported);
-    }
-
-    fn update_manual_labels(&self) {
-        let imp = self.imp();
-        let limits = *imp.manual_limits.borrow();
-
-        let iso = iso_from_slider(limits, imp.iso_scale.value());
-        imp.iso_value.set_label(&format!("ISO {iso}"));
-
-        let ns = ns_from_slider(limits, imp.shutter_scale.value());
-        imp.shutter_value.set_label(&format_shutter(ns));
-    }
-
-    fn apply_manual_exposure(&self) {
-        let imp = self.imp();
-        let limits = *imp.manual_limits.borrow();
-        let view = imp.camera_view.get();
-        if !view.ready() || !limits.supported {
-            return;
-        }
-
-        let iso = iso_from_slider(limits, imp.iso_scale.value());
-        let ns = ns_from_slider(limits, imp.shutter_scale.value());
-        view.set_manual_exposure(iso, ns);
-        imp.manual_active.set(true);
-        imp.exposure_auto_button.set_active(false);
-        imp.ev_control.set_visible(false);
-        self.update_manual_labels();
-        self.update_manual_sensitivity();
-    }
-
-    fn apply_ev_touch(&self) {
-        let imp = self.imp();
-        let limits = *imp.manual_limits.borrow();
-        if limits.ev_max <= limits.ev_min || imp.manual_active.get() {
-            return;
-        }
-
-        // The HAL's EV index runs opposite to the slider: dragging up should
-        // brighten, so negate the index while keeping the slider's direction.
-        let steps =
-            (-(imp.ev_touch_scale.value().round() as i32)).clamp(limits.ev_min, limits.ev_max);
-        imp.camera_view.get().set_exposure_compensation(steps);
-        self.restart_focus_timeout();
-    }
 
     fn update_camera_menu(&self) {
         let cameras = self.imp().camera_view.cameras();
@@ -1665,32 +1102,7 @@ impl CameraWindow {
     }
 
     fn on_photo_result(&self, path: &str, ok: bool) {
-        let mut finished = None;
-        let active_burst = {
-            let mut slot = self.imp().hdr_burst.borrow_mut();
-            if let Some(burst) = slot.as_mut() {
-                burst.callbacks = burst.callbacks.saturating_add(1);
-                if !ok {
-                    burst.failed = true;
-                }
-                if burst.callbacks >= crate::hdr::EV_BRACKETS.len() as u8 {
-                    finished = slot.take();
-                }
-                true
-            } else {
-                false
-            }
-        };
-
-        if let Some(burst) = finished {
-            if burst.failed {
-                self.finish_hdr_failure(burst);
-            } else {
-                self.start_hdr_processing(burst);
-            }
-            return;
-        }
-        if active_burst {
+        if self.handle_hdr_photo_result(ok) {
             return;
         }
 
@@ -1713,117 +1125,9 @@ impl CameraWindow {
         }
     }
 
-    fn update_media_thumbnail(&self, path: &Path) {
-        let is_video = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"));
 
-        if let Some(media) = self.imp().last_video_media.borrow_mut().take() {
-            media.pause();
-            self.imp()
-                .last_video_picture
-                .set_paintable(None::<&gtk::gdk::Paintable>);
-        }
 
-        if is_video {
-            if let Some(texture) = crate::ui::gallery::cached_video_poster(path) {
-                self.imp().last_video_picture.set_paintable(Some(&texture));
-                self.imp()
-                    .last_media_stack
-                    .set_visible_child(&self.imp().last_video_picture.get());
-            } else {
-                // Show the film icon until the first frame has been decoded.
-                self.imp()
-                    .last_media_stack
-                    .set_visible_child(&self.imp().last_video_icon.get());
-                self.start_video_thumbnail(path);
-            }
-            self.imp().last_photo_button.set_visible(true);
-            return;
-        }
 
-        match crate::ui::square_texture(path, 48) {
-            Some(texture) => {
-                self.imp().last_photo_picture.set_paintable(Some(&texture));
-                self.imp()
-                    .last_media_stack
-                    .set_visible_child(&self.imp().last_photo_picture.get());
-                self.imp().last_photo_button.set_visible(true);
-            }
-            None => eprintln!("thumbnail for {} could not be loaded", path.display()),
-        }
-    }
-
-    /// Decode the first frame of a video that has no cached poster yet, then
-    /// cache it for the gallery and show a small cropped thumbnail.
-    fn start_video_thumbnail(&self, path: &Path) {
-        let Some(surface) = self.native().and_then(|native| native.surface()) else {
-            return;
-        };
-
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_loop(false);
-
-        let path = path.to_path_buf();
-        let weak = self.downgrade();
-        media.connect_invalidate_contents(move |stream| {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            let imp = window.imp();
-            // Taking the media also makes this run only for the current video.
-            let Some(media) = imp.last_video_media.borrow_mut().take() else {
-                return;
-            };
-            let Some(native) = window.native() else {
-                return;
-            };
-            let Some(renderer) = native.renderer() else {
-                return;
-            };
-
-            if let Some(texture) = snapshot_media_square(stream, 48.0, &renderer) {
-                imp.last_video_picture.set_paintable(Some(&texture));
-                imp.last_media_stack
-                    .set_visible_child(&imp.last_video_picture.get());
-            }
-            if let Some(poster) = snapshot_media(stream, 1280.0, &renderer) {
-                crate::ui::gallery::store_video_poster(&path, &poster);
-            }
-
-            media.pause();
-        });
-
-        // Keep the stream alive until the first frame arrives.
-        *self.imp().last_video_media.borrow_mut() = Some(media.clone());
-        media.realize(&surface);
-        media.pause();
-    }
-
-    fn load_latest_media(&self) {
-        if let Some(path) = crate::media::latest_media() {
-            self.update_media_thumbnail(&path);
-        } else {
-            if let Some(media) = self.imp().last_video_media.borrow_mut().take() {
-                media.pause();
-            }
-            self.imp()
-                .last_photo_picture
-                .set_paintable(None::<&gtk::gdk::Paintable>);
-            self.imp()
-                .last_video_picture
-                .set_paintable(None::<&gtk::gdk::Paintable>);
-            self.imp()
-                .last_media_stack
-                .set_visible_child(&self.imp().last_video_icon.get());
-            self.imp().last_photo_button.set_visible(false);
-        }
-    }
-
-    pub(crate) fn refresh_latest_media(&self) {
-        self.load_latest_media();
-    }
 
     /// Brief blackout over the preview, the way most camera apps acknowledge a
     /// shutter press. Replaces the "Saving photo" / "Photo saved" toasts.
@@ -1859,128 +1163,10 @@ impl CameraWindow {
         *imp.shutter_flash_tick.borrow_mut() = Some(id);
     }
 
-    pub(crate) fn start_location(&self) {
-        let imp = self.imp();
-        if imp.location_stop.borrow().is_some() {
-            self.update_gps_indicator();
-            return;
-        }
 
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        crate::location::spawn(sender, Arc::clone(&stop));
-        *imp.location_rx.borrow_mut() = Some(receiver);
-        *imp.location_stop.borrow_mut() = Some(stop);
-        *imp.location_fix.borrow_mut() = None;
-        self.start_location_poll();
-        self.update_gps_indicator();
-    }
 
-    fn start_location_poll(&self) {
-        let imp = self.imp();
-        if imp.location_tick.borrow().is_some() {
-            return;
-        }
 
-        // Poll fixes from the portal thread on the main loop. Keeping the
-        // latest fix in memory (never on disk) lets a capture use a fresh
-        // position without ever reusing a stale one.
-        let weak = self.downgrade();
-        let id = glib::timeout_add_local(Duration::from_millis(500), move || {
-            let Some(window) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let imp = window.imp();
-            if let Some(rx) = imp.location_rx.borrow().as_ref() {
-                let mut latest = None;
-                while let Ok(fix) = rx.try_recv() {
-                    latest = Some(fix);
-                }
-                if let Some(fix) = latest {
-                    *imp.location_fix.borrow_mut() = Some(fix);
-                }
-            }
-            window.update_gps_indicator();
-            glib::ControlFlow::Continue
-        });
-        *imp.location_tick.borrow_mut() = Some(id);
-    }
 
-    pub(crate) fn stop_location(&self) {
-        let imp = self.imp();
-        if let Some(id) = imp.location_tick.borrow_mut().take() {
-            id.remove();
-        }
-        if let Some(stop) = imp.location_stop.borrow_mut().take() {
-            stop.store(true, Ordering::Relaxed);
-        }
-        *imp.location_rx.borrow_mut() = None;
-        *imp.location_fix.borrow_mut() = None;
-        self.update_gps_indicator();
-    }
-
-    fn update_gps_indicator(&self) {
-        let imp = self.imp();
-        let indicator = imp.gps_indicator.get();
-
-        if !imp.settings.geotag_photos() {
-            indicator.set_visible(false);
-            return;
-        }
-
-        indicator.set_visible(true);
-        let fix = imp.location_fix.borrow();
-        let fresh = fix
-            .as_ref()
-            .filter(|fix| fix.received.elapsed() <= Duration::from_secs(5));
-        let usable =
-            fresh.is_some_and(|fix| !imp.settings.geotag_high_accuracy() || fix.accuracy <= 10.0);
-
-        let text = match fresh {
-            Some(fix) if usable => format!("GPS: ±{:.0} m", fix.accuracy),
-            Some(fix) => format!("GPS: ±{:.0} m (not used)", fix.accuracy),
-            None => gettext("GPS: no fix"),
-        };
-        indicator.set_tooltip_text(Some(&text));
-        if usable {
-            indicator.remove_css_class("dim-label");
-        } else {
-            indicator.add_css_class("dim-label");
-        }
-    }
-
-    /// Add GPS EXIF to a saved JPEG if the current fix is fresh and accurate
-    /// enough. Invalid or stale positions are silently skipped so a photo is
-    /// never tagged with a wrong location.
-    fn tag_photo_location(&self, path: &Path) {
-        let imp = self.imp();
-        let fix = if imp.settings.geotag_photos() {
-            imp.location_fix.borrow().clone().filter(|fix| {
-                fix.received.elapsed() <= Duration::from_secs(5)
-                    && (!imp.settings.geotag_high_accuracy() || fix.accuracy <= 10.0)
-            })
-        } else {
-            None
-        };
-
-        let Some(fix) = fix else {
-            self.update_media_thumbnail(path);
-            return;
-        };
-
-        let path = path.to_path_buf();
-        let weak = glib::SendWeakRef::from(self.downgrade());
-        std::thread::spawn(move || {
-            if let Err(error) = crate::location::write_gps(&path, &fix) {
-                eprintln!("GPS tag for {}: {error}", path.display());
-            }
-            glib::idle_add_once(move || {
-                if let Some(window) = weak.upgrade() {
-                    window.update_media_thumbnail(&path);
-                }
-            });
-        });
-    }
 
     pub(crate) fn show_toast(&self, message: &str) {
         self.imp().toast_overlay.add_toast(adw::Toast::new(message));
